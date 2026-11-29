@@ -84,7 +84,7 @@ changes your defaults by accident.
 | **Memory** | Used, cache and swap; on ZFS hosts, the ARC against its ceiling, split into MFU data, MRU data, metadata, dnodes and other, with hit rate and misses per second; available, free, shared and dirty memory. |
 | **Disks** | Local filesystems and ZFS pools: space, read and write rates, and a history of how busy each device is. A menu (`d`) chooses which are shown and in what order. |
 | **Network** | Receive and send graphs for one interface, scaled to the link speed, automatically, or to a fixed rate. Follows the busiest physical port unless you choose one. |
-| **Processes** | Flat list or tree; sort by any column; filter; a detail box with CPU history, disk I/O, cgroup and command line; signals and renice; mouse support. |
+| **Processes** | Flat list or tree; sort by PID, location, user, name, nice value, threads, CPU time, CPU use or memory; filter; a detail box with CPU history, disk I/O, cgroup and command line; signals and renice; mouse support. |
 | **Containers** | Proxmox CT and VM, Docker and Podman labels on every process; container users by name. On Proxmox VE, a guests view (`v`) lists each VM and container as one row, its processes added together, in VMID order. |
 | **Header** | Host name, clock, uptime, battery, and the container istop itself runs in. |
 | **Configuration** | Optional `key = value` file, written only when you press `W` (`Shift`+`W`). |
@@ -603,7 +603,7 @@ The box title names the CPU model and the number of hardware threads.
 | **POWER** | CPU package draw against the long-term power limit (PL1), as root. |
 | **CLOCK** | Current clock against the maximum. |
 | Per-thread bars | Busy share of each hardware thread, numbered from 0. |
-| History | Total CPU busy, one column per sample, newest at the right; the title shows the peak and the span shown. |
+| History | Total CPU busy, one column per second of sampled time, newest at the right; the title shows the peak and the span shown. |
 
 ### Memory (6)
 
