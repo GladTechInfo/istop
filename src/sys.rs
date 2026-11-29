@@ -316,9 +316,11 @@ pub struct ArcStats {
     pub dnode: u64,
     /// Headers, dbufs, bonus buffers, L2ARC headers and ABD waste.
     pub other: u64,
-    /// Most recently used and most frequently used lists.
-    pub mru: u64,
-    pub mfu: u64,
+    /// The data held on the most frequently used and most recently used
+    /// lists. Data on neither list (dirty buffers not yet written, and
+    /// blocks read once and marked not to be cached) is the rest of `data`.
+    pub mfu_data: u64,
+    pub mru_data: u64,
     pub hits: u64,
     pub misses: u64,
     /// Bytes held as stored on disk, and what they would be uncompressed.
@@ -332,6 +334,11 @@ pub struct ArcStats {
 }
 
 impl ArcStats {
+    /// Data on neither list: ZFS dirty data and uncached reads.
+    pub fn data_off_list(&self) -> u64 {
+        self.data.saturating_sub(self.mfu_data + self.mru_data)
+    }
+
     /// Compression ratio of what the ARC holds, when it holds anything.
     pub fn ratio(&self) -> Option<f64> {
         (self.compressed > 0).then(|| self.uncompressed as f64 / self.compressed as f64)
@@ -404,8 +411,8 @@ fn parse_arc(s: &str) -> Option<ArcStats> {
             + g("l2_hdr_size")
             + g("abd_chunk_waste_size")
             + g("other_size"),
-        mru: g("mru_size"),
-        mfu: g("mfu_size"),
+        mfu_data: g("mfu_data"),
+        mru_data: g("mru_data"),
         hits: g("hits"),
         misses: g("misses"),
         compressed: g("compressed_size"),
@@ -706,11 +713,14 @@ mod tests {
                  data_size                       4    60\nmetadata_size                   4    5\n\
                  dnode_size                      4    2\nhdr_size                        4    1\n\
                  dbuf_size                       4    1\nmfu_size                        4    50\n\
-                 anon_size                       4    3\n";
+                 mfu_data                        4    45\nmru_data                        4    12\n\
+                 mfu_metadata                    4    4\nanon_size                       4    3\n";
         let a = parse_arc(s).unwrap();
         assert_eq!((a.size, a.target, a.min, a.max), (70, 80, 10, 200));
         assert_eq!((a.data, a.meta, a.dnode, a.other), (60, 5, 2, 2));
-        assert_eq!((a.mfu, a.mru, a.hits, a.misses), (50, 0, 900, 100));
+        assert_eq!((a.mfu_data, a.mru_data), (45, 12));
+        assert_eq!(a.data_off_list(), 3);
+        assert_eq!((a.hits, a.misses), (900, 100));
         assert_eq!(a.dirty, 3);
         assert_eq!(a.ratio(), None);
         // Without size or c_max there is no ARC to show.

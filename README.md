@@ -81,7 +81,7 @@ changes your defaults by accident.
 | Area | Features |
 |---|---|
 | **CPU** | Busy, user, system, iowait and steal; temperature, package power and clock where available; one bar per thread; ten minutes of history; load averages, running and blocked tasks, context switches and interrupts. |
-| **Memory** | Used, cache and swap; on ZFS hosts, the ARC against its ceiling, split into data, metadata, dnodes and other, with MFU/MRU, hit rate and misses per second; available, free, shared and dirty memory. |
+| **Memory** | Used, cache and swap; on ZFS hosts, the ARC against its ceiling, split into MFU data, MRU data, metadata, dnodes and other, with hit rate and misses per second; available, free, shared and dirty memory. |
 | **Disks** | Local filesystems and ZFS pools: space, read and write rates, and a history of how busy each device is. A menu (`d`) chooses which are shown and in what order. |
 | **Network** | Receive and send graphs for one interface, scaled to the link speed, automatically, or to a fixed rate. Follows the busiest physical port unless you choose one. |
 | **Processes** | Flat list or tree; sort by any column; filter; a detail box with CPU history, disk I/O, cgroup and command line; signals and renice; mouse support. |
@@ -555,7 +555,7 @@ Bars are coloured cell by cell along a ramp from green through amber to red, so 
 its tip says how full it is before you read the number. The dotted part of each row is the empty
 track. Figures follow the same colours.
 
-A bar made of parts of a whole — the ZFS ARC's classes, MFU against MRU — gives each part its own
+A bar made of parts of a whole — the parts of the ZFS ARC, or of USED on a ZFS host — gives each part its own
 colour instead, with a grey `│` between parts. The dividers take their cells from the biggest
 part, so a part only one cell wide stays visible.
 
@@ -612,15 +612,14 @@ The box title names the CPU model and the number of hardware threads.
 | **USED** | Total minus available. On a ZFS host, the ARC's share is drawn as `▒`: the kernel counts the ARC in USED although most of it can be reclaimed. |
 | **CACHE** | File cache and reclaimable kernel memory. |
 | **SWAP** | Swap in use against swap total. |
-| **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into the classes `arc_summary -g` shows — data (blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs and bonus buffers). An amber `│` on the track marks the size the ARC is aiming for (`c`). |
+| **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into data on the most frequently used list (MFU, green), data on the most recently used list (MRU, blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs, bonus buffers, and data on neither list — dirty data not yet written and blocks read once and not kept). Data read once sits in MRU; data read again moves to MFU. An amber `│` on the track marks the size the ARC is aiming for (`c`). |
 
 On ZFS hosts with the wide layout, the memory box ends with an ARC section:
 
 | Item | Meaning |
 |---|---|
 | `zfs arc` line | The hit rate over the last interval (`idle` when nothing was read), the target size `c`, the floor `c_min` the ARC will not be shrunk below, and the compression ratio of what it holds. |
-| Legend | The size of each class in the ZFS ARC bar. |
-| **MFU/MRU** | The ARC's most frequently used list against its most recently used list. Data read once sits in MRU; data read again moves to MFU. |
+| Legend | The size of each part of the ZFS ARC bar. |
 | **MISSES** | ARC misses per second, one column per second, scaled to its own peak; the figure is the current rate. A burst is reads the ARC could not serve. |
 
 ### Disks (7)
@@ -900,7 +899,7 @@ flowchart LR
 | Power and limit | RAPL package energy counters and `constraint_0_power_limit_uw` in `/sys/class/powercap`. Root only. |
 | Load, uptime | `/proc/loadavg`, `/proc/uptime`. |
 | Memory | `/proc/meminfo`; USED is `MemTotal − MemAvailable`. |
-| ZFS ARC | `/proc/spl/kstat/zfs/arcstats`: `size`, `c`, `c_min`, `c_max`; `data_size`, `metadata_size`, `dnode_size`, and as other `hdr_size`, `dbuf_size`, `bonus_size`, `l2_hdr_size`, `abd_chunk_waste_size` (or `other_size` before OpenZFS 2.0); `mru_size`, `mfu_size`; `hits` and `misses` for the hit rate; `compressed_size` and `uncompressed_size` for the ratio. |
+| ZFS ARC | `/proc/spl/kstat/zfs/arcstats`: `size`, `c`, `c_min`, `c_max`; `data_size`, `metadata_size`, `dnode_size`, and as other `hdr_size`, `dbuf_size`, `bonus_size`, `l2_hdr_size`, `abd_chunk_waste_size` (or `other_size` before OpenZFS 2.0); `mfu_data`, `mru_data` (the rest of `data_size` counts as other); `hits` and `misses` for the hit rate; `compressed_size` and `uncompressed_size` for the ratio. |
 | Filesystems | `/proc/mounts` filtered to local types (ext2/3/4, XFS, Btrfs, ZFS, VFAT, exFAT, F2FS, NTFS, bcachefs, JFS, ReiserFS, NILFS2), space from `statvfs`. |
 | ZFS pools | `zfs list -Hp -d 0` every 10 s; members from `zpool list -vHP` every minute. |
 | Disk rates and busy | `/proc/diskstats`: sectors read and written, and milliseconds with I/O in flight. |

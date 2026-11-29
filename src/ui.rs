@@ -956,15 +956,26 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     rows
 }
 
-/// Colours of the ARC classes, in `arc_summary -g` order.
-const ARC_CLASSES: [(&str, Color); 4] =
-    [("data", BLUE), ("meta", AMBER), ("dnode", VIOLET), ("other", WARN)];
+/// The parts of the ZFS ARC bar, in order: data on the most frequently used
+/// list, data on the most recently used list, then metadata, dnodes and the
+/// rest. Each byte of `size` lands in exactly one part, so they add up to the
+/// ARC's size (bar a few kilobytes of rounding in the kernel's counters).
+fn arc_parts(arc: &ArcStats) -> [(&'static str, Color, u64); 5] {
+    [
+        ("mfu", MINT, arc.mfu_data),
+        ("mru", BLUE, arc.mru_data),
+        ("meta", AMBER, arc.meta),
+        ("dnode", VIOLET, arc.dnode),
+        // Data on neither list (ZFS dirty data, uncached reads) is small and
+        // short-lived, so it is counted with the other buffers.
+        ("other", WARN, arc.other + arc.data_off_list()),
+    ]
+}
 
-/// The ZFS ARC row: its classes stacked against `c_max`, with the target size
+/// The ZFS ARC row: its parts stacked against `c_max`, with the target size
 /// `c` as a tick on the track.
 fn arc_row(v: &View, arc: &ArcStats) -> BarRow {
     let ic = icons(v.icons);
-    let amounts = [arc.data, arc.meta, arc.dnode, arc.other];
     BarRow {
         icon: ic.arc,
         icon_colour: VIOLET,
@@ -973,7 +984,7 @@ fn arc_row(v: &View, arc: &ArcStats) -> BarRow {
         pct: 0.0,
         hist: None,
         stack: Some(Stack {
-            parts: ARC_CLASSES.iter().zip(amounts).map(|((_, c), n)| (n as f64, *c, "█")).collect(),
+            parts: arc_parts(arc).iter().map(|(_, c, n)| (*n as f64, *c, "█")).collect(),
             total: arc.max as f64,
             marker: Some(arc.target as f64),
             keep_thin: true,
@@ -989,8 +1000,9 @@ fn mem_inner_lines(v: &View, joined: bool) -> u16 {
     1 + mem_rows(v, joined).len() as u16 + arc
 }
 
-/// Divider, ARC, legend, MFU/MRU, MISSES.
-const ARC_SECTION: u16 = 5;
+/// Divider, ARC, legend, MISSES.
+const ARC_SECTION: u16 = 4;
+
 
 fn draw_mem(f: &mut Frame, area: Rect, v: &View, joined: bool) {
     let m = &v.app.mem;
@@ -1032,8 +1044,8 @@ fn draw_mem(f: &mut Frame, area: Rect, v: &View, joined: bool) {
 const MEM_COLS: Cols = Cols { class: 8, name: 0, value: 17 };
 
 /// The ARC detail under the memory bars: a divider carrying the hit rate and
-/// sizing figures, the stacked ARC row, its legend, the MFU/MRU split and a
-/// one-line history of misses per second.
+/// sizing figures, the stacked ARC row, its legend and a one-line history of
+/// misses per second.
 fn draw_arc_section(buf: &mut Buffer, area: Rect, v: &View, arc: &ArcStats) {
     let a = v.app;
     let ic = icons(v.icons);
@@ -1072,38 +1084,19 @@ fn draw_arc_section(buf: &mut Buffer, area: Rect, v: &View, arc: &ArcStats) {
     if fits(2) {
         let r = row(2);
         let room = |x: u16| r.right().saturating_sub(x) as usize;
-        let amounts = [arc.data, arc.meta, arc.dnode, arc.other];
         let mut x = r.x + 2 + 1 + 1 + MEM_COLS.class as u16 + 1;
-        for ((name, colour), n) in ARC_CLASSES.iter().zip(amounts) {
-            x = put(buf, x, r.y, room(x), "■ ", Style::default().fg(*colour));
-            x = put(buf, x, r.y, room(x), &format!("{} {}   ", name, short_bytes(n)), Style::default().fg(DIM));
+        let dim = Style::default().fg(DIM);
+        for (name, colour, n) in arc_parts(arc) {
+            x = put(buf, x, r.y, room(x), "■ ", Style::default().fg(colour));
+            x = put(buf, x, r.y, room(x), &format!("{} {}   ", name, short_bytes(n)), dim);
         }
     }
     if fits(3) {
-        let row3 = BarRow {
-            icon: ic.cache,
-            icon_colour: MINT,
-            class: "MFU/MRU".into(),
-            name: String::new(),
-            pct: 0.0,
-            hist: None,
-            stack: Some(Stack {
-                parts: vec![(arc.mfu as f64, MINT, "█"), (arc.mru as f64, BLUE, "█")],
-                total: (arc.mfu + arc.mru) as f64,
-                marker: None,
-                keep_thin: true,
-            }),
-            shade: None,
-            value: vec![(short_bytes(arc.mfu), MINT), (" / ".into(), DIM), (short_bytes(arc.mru), BLUE)],
-        };
-        render_bar_rows(buf, row(3), &[row3], &MEM_COLS);
-    }
-    if fits(4) {
         // Scaled to its own peak, floored so background noise stays flat.
         let w = MEM_COLS.bar_width(area);
         let data: Vec<f64> = a.arc_miss_hist.last(w).collect();
         let peak = data.iter().copied().fold(10.0, f64::max);
-        let row4 = BarRow {
+        let misses = BarRow {
             icon: ic.iowait,
             icon_colour: WARN,
             class: "MISSES".into(),
@@ -1114,7 +1107,7 @@ fn draw_arc_section(buf: &mut Buffer, area: Rect, v: &View, arc: &ArcStats) {
             shade: None,
             value: vec![(format!("{}/s", si(a.arc_miss_per_s)), TEXT)],
         };
-        render_bar_rows(buf, row(4), &[row4], &MEM_COLS);
+        render_bar_rows(buf, row(3), &[misses], &MEM_COLS);
     }
 }
 

@@ -68,8 +68,8 @@ pub const VIOLET: Color = Color::Rgb(169, 139, 230);
 pub const USED_REST: Color = BLUE;
 pub const USED_ARC: Color = VIOLET;
 pub const DIRTY: Color = WARN;
-/// The grey line between the parts of a stacked bar (ZFS ARC classes,
-/// MFU/MRU), lighter than the track so it reads as a border, not a gap.
+/// The grey line between the parts of a stacked bar (ZFS ARC, USED on a
+/// ZFS host), lighter than the track so it reads as a border, not a gap.
 pub const DIVIDER: Color = Color::Rgb(125, 135, 150);
 /// Background of the selected process row: one step above the ground, below
 /// the track, so the row is found at a glance without shouting.
