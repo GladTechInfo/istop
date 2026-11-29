@@ -609,10 +609,10 @@ The box title names the CPU model and the number of hardware threads.
 | `available` | Memory that could be given to a new program without swapping — the kernel's own estimate (`MemAvailable`). |
 | `free` | Memory not used for anything. Low `free` is normal; Linux uses spare memory as cache. |
 | `shared`, `dirty` | Shared memory (`tmpfs` and similar), and data waiting to be written to disk. |
-| **USED** | Total minus available. On a ZFS host, the ARC's share is drawn as `▒`: the kernel counts the ARC in USED although most of it can be reclaimed. |
-| **CACHE** | File cache and reclaimable kernel memory. |
+| **USED** | Total minus available. On a ZFS host it is drawn in parts: everything but the ARC (blue), the clean ARC (violet) and ZFS dirty data not yet written (red). The kernel counts the ARC in USED although most of it can be given back when programs need memory. |
+| **CACHE** | The page cache against total memory: `Cached` (file contents, including shared memory and tmpfs), `Buffers` and `SReclaimable` (kernel caches that can be freed). Most of it is given back when programs need memory. The ZFS ARC is not part of it; it is in USED and the ZFS ARC bar, so on a ZFS host CACHE holds only what other filesystems have cached. |
 | **SWAP** | Swap in use against swap total. |
-| **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into data on the most frequently used list (MFU, green), data on the most recently used list (MRU, blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs, bonus buffers, and data on neither list — dirty data not yet written and blocks read once and not kept). Data read once sits in MRU; data read again moves to MFU. An amber `│` on the track marks the size the ARC is aiming for (`c`). |
+| **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into data on the most frequently used list (MFU, green), data on the most recently used list (MRU, blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs, bonus buffers, and data on neither list — dirty data not yet written and blocks read once and not kept). Data read once sits in MRU; data read again moves to MFU. An amber `│` on the track marks the size the ARC is aiming for (`c`); it is drawn only on the empty track, so it is hidden while the ARC is at or above its target. |
 
 On ZFS hosts with the wide layout, the memory box ends with an ARC section:
 
