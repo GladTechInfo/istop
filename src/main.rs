@@ -292,9 +292,9 @@ fn snapshot(app: &mut app::App, cfg: &Config, filter: &str) {
     let _ = writeln!(o, "mem_cache_b       {}", m.cache);
     let _ = writeln!(o, "swap_total_b      {}", m.swap_total);
     let _ = writeln!(o, "swap_used_b       {}", m.swap_used());
-    if let Some((size, max)) = m.arc {
-        let _ = writeln!(o, "zfs_arc_b         {}", size);
-        let _ = writeln!(o, "zfs_arc_max_b     {}", max);
+    if let Some(a) = m.arc {
+        let _ = writeln!(o, "zfs_arc_b         {}", a.size);
+        let _ = writeln!(o, "zfs_arc_max_b     {}", a.max);
     }
     let num = |v: Option<f64>| na(v.map(|b| format!("{:.0}", b)));
     for d in &app.disks {

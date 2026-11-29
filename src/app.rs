@@ -146,6 +146,14 @@ pub struct App {
     pub mem: Mem,
     /// USED, CACHE, ARC, SWAP.
     pub mem_bars: [Damped; 4],
+    /// ARC hit rate over the last interval, %. None before the second sample
+    /// and over an interval with no ARC reads at all.
+    pub arc_hit: Option<f64>,
+    pub arc_miss_per_s: f64,
+    /// ARC misses per second, one column per second.
+    pub arc_miss_hist: History,
+    /// Lifetime (hits, misses) at the previous sample.
+    prev_arc: Option<(u64, u64)>,
 
     pub disks: Vec<Disk>,
     prev_io: HashMap<String, DiskIo>,
@@ -203,6 +211,10 @@ impl App {
             freq_bar: Damped::default(),
             mem: Mem::default(),
             mem_bars: [Damped::default(); 4],
+            arc_hit: None,
+            arc_miss_per_s: 0.0,
+            arc_miss_hist: History::default(),
+            prev_arc: None,
             disks: Vec::new(),
             prev_io: HashMap::new(),
             cpu_limit_w: None,
@@ -232,6 +244,7 @@ impl App {
     /// pause the first one would average the whole pause, so start afresh.
     pub fn reset_rates(&mut self) {
         self.prev_stat = None;
+        self.prev_arc = None;
         self.prev_io.clear();
         self.last = None;
         self.procs.reset_rates();
@@ -306,8 +319,23 @@ impl App {
         let pct = |a: u64, b: u64| if b > 0 { (a as f64 / b as f64 * 100.0).clamp(0.0, 100.0) } else { 0.0 };
         self.mem_bars[0].raw = pct(m.used(), m.total);
         self.mem_bars[1].raw = pct(m.cache, m.total);
-        self.mem_bars[2].raw = m.arc.map(|(s, max)| pct(s, max)).unwrap_or(0.0);
+        self.mem_bars[2].raw = m.arc.map(|a| pct(a.size, a.max)).unwrap_or(0.0);
         self.mem_bars[3].raw = pct(m.swap_used(), m.swap_total);
+
+        // ARC hit rate and misses: rates from the lifetime counters. The
+        // counters only rise, so a fall means the module was reloaded and
+        // this interval is skipped.
+        if let Some(a) = self.mem.arc {
+            if let (Some((h0, m0)), Some(dt)) = (self.prev_arc, dt) {
+                if a.hits >= h0 && a.misses >= m0 {
+                    let (dh, dm) = (a.hits - h0, a.misses - m0);
+                    self.arc_miss_per_s = dm as f64 / dt;
+                    self.arc_hit = (dh + dm > 0).then(|| dh as f64 / (dh + dm) as f64 * 100.0);
+                    self.arc_miss_hist.add(self.arc_miss_per_s, dt);
+                }
+            }
+            self.prev_arc = Some((a.hits, a.misses));
+        }
 
         // Disks: the list is re-read every sample, since mounts come and go;
         // each mount keeps its damped bar across re-reads.

@@ -7,6 +7,7 @@
 use crate::app::{App, Damped, Disk, Net};
 use crate::config::{self, Boxes, NetScale};
 use crate::procs::{self, Proc, Row, SortKey};
+use crate::sys::ArcStats;
 use crate::theme::*;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
@@ -169,17 +170,105 @@ fn ramp_cells(width: usize) -> Vec<Color> {
 /// A gradient bar `colours.len()` cells long, the tip an eighth-block for
 /// sub-cell resolution, the rest a dotted track.
 fn bar(buf: &mut Buffer, x: u16, y: u16, pct: f64, colours: &[Color], room: usize) {
+    bar_shaded(buf, x, y, pct, colours, room, None);
+}
+
+/// As `bar`, but the filled cells from `shade` % onwards are drawn as `▒`:
+/// a part of the whole set apart without leaving the ramp, such as the ARC's
+/// share of USED.
+fn bar_shaded(buf: &mut Buffer, x: u16, y: u16, pct: f64, colours: &[Color], room: usize, shade: Option<f64>) {
     let bw = colours.len();
     let filled = (pct / 100.0 * bw as f64 * 8.0).round().max(0.0) as usize;
     let full = (filled / 8).min(bw);
     let rem = filled % 8;
+    let shade_from = shade.map(|s| (s / 100.0 * bw as f64).round().max(0.0) as usize);
     for (i, &colour) in colours.iter().enumerate().take(room) {
         let (sym, fg) = if i < full {
-            ("█", colour)
+            (if shade_from.is_some_and(|s| i >= s) { "▒" } else { "█" }, colour)
         } else if i == full && rem > 0 {
             (EIGHTHS[rem - 1], colour)
         } else {
             (TRACK_CH, TRACK)
+        };
+        if let Some(c) = buf.cell_mut((x + i as u16, y)) {
+            c.set_symbol(sym).set_fg(fg);
+        }
+    }
+}
+
+/// Parts laid end to end along one bar, each in its own colour, measured
+/// against `total`, with an optional tick at `marker` on the empty track.
+struct Stack {
+    /// (amount, colour, glyph).
+    parts: Vec<(f64, Color, &'static str)>,
+    total: f64,
+    marker: Option<f64>,
+}
+
+/// Draws a `Stack` `width` cells long. Each part's end is rounded from the
+/// running sum, so the parts add up to the whole; a part above zero still
+/// gets at least one cell, so a thin class never disappears.
+///
+/// A grey `│` divides each part from the next. The divider cells are taken
+/// from the biggest part, so the small parts keep every cell they have and
+/// the bar keeps its length.
+fn stacked_bar(buf: &mut Buffer, x: u16, y: u16, s: &Stack, width: usize) {
+    // Which part each filled cell belongs to.
+    let mut owner: Vec<usize> = Vec::new();
+    if s.total > 0.0 {
+        let mut acc = 0.0;
+        for (k, &(v, _, _)) in s.parts.iter().enumerate() {
+            if v <= 0.0 {
+                continue;
+            }
+            acc += v;
+            let end = (acc / s.total * width as f64).round() as usize;
+            let n = end.saturating_sub(owner.len()).max(1);
+            owner.extend(std::iter::repeat_n(k, n));
+        }
+    }
+    let filled = owner.len();
+
+    // Insert the dividers (None), then give back as many cells as they took
+    // from the biggest part, keeping at least one of its own.
+    let mut seq: Vec<Option<usize>> = Vec::with_capacity(filled + s.parts.len());
+    for (i, &k) in owner.iter().enumerate() {
+        if i > 0 && owner[i - 1] != k {
+            seq.push(None);
+        }
+        seq.push(Some(k));
+    }
+    let extra = seq.len() - filled;
+    let biggest = (0..s.parts.len()).max_by_key(|k| owner.iter().filter(|o| *o == k).count());
+    if let Some(big) = biggest {
+        let own = owner.iter().filter(|o| **o == big).count();
+        let mut take = extra.min(own.saturating_sub(1));
+        seq.retain(|c| {
+            if take > 0 && *c == Some(big) {
+                take -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+    let mut cells: Vec<(&str, Color)> = seq
+        .iter()
+        .map(|c| match c {
+            Some(k) => (s.parts[*k].2, s.parts[*k].1),
+            None => ("│", DIVIDER),
+        })
+        .collect();
+    cells.truncate(width);
+    let mark = s
+        .marker
+        .filter(|_| s.total > 0.0 && width > 0)
+        .map(|m| ((m / s.total * width as f64) as usize).min(width - 1));
+    for i in 0..width {
+        let (sym, fg) = match cells.get(i) {
+            Some(&c) => c,
+            None if mark == Some(i) => ("│", AMBER),
+            None => (TRACK_CH, TRACK),
         };
         if let Some(c) = buf.cell_mut((x + i as u16, y)) {
             c.set_symbol(sym).set_fg(fg);
@@ -196,6 +285,10 @@ struct BarRow {
     pct: f64,
     /// Drawn instead of the bar: a one-line history, 0-100, oldest first.
     hist: Option<Vec<f64>>,
+    /// Drawn instead of the bar: parts of a whole.
+    stack: Option<Stack>,
+    /// Filled cells from this % onwards are shaded; see `bar_shaded`.
+    shade: Option<f64>,
     value: Vec<(String, Color)>,
 }
 
@@ -242,7 +335,10 @@ fn render_bar_rows(buf: &mut Buffer, area: Rect, rows: &[BarRow], cols: &Cols) {
                 let data: Vec<f64> = h.iter().map(|v| v / 100.0).collect();
                 graph(buf, Rect { x, y, width, height: 1 }, &data, true);
             }
-            None => bar(buf, x, y, r.pct, &colours, room(x)),
+            None => match &r.stack {
+                Some(s) => stacked_bar(buf, x, y, s, bw.min(room(x))),
+                None => bar_shaded(buf, x, y, r.pct, &colours, room(x), r.shade),
+            },
         }
         put_right(buf, right.saturating_sub(1), y, &r.value);
     }
@@ -325,9 +421,112 @@ fn title_span<'a>(icon: &'a str, name: &'a str) -> [Span<'a>; 2] {
 
 pub fn draw(f: &mut Frame, v: &View) -> Hit {
     let area = f.area();
+    let hit = if joined_layout(v, area.width) { draw_joined(f, area, v) } else { draw_stacked(f, area, v) };
+    match &v.popup {
+        Some(Popup::Signal(p)) => draw_signal(f, area, p),
+        Some(Popup::Renice(p, n)) => draw_renice(f, area, p, *n),
+        Some(Popup::Help { vim }) => draw_help(f, area, *vim),
+        Some(Popup::Disks { items, cursor }) => draw_disk_menu(f, area, items, *cursor),
+        None => {}
+    }
+    hit
+}
+
+/// The joined layout needs the CPU, memory and network boxes all shown, and a
+/// terminal wide enough for the bars and the core grid side by side.
+fn joined_layout(v: &View, width: u16) -> bool {
+    let b = v.boxes;
+    b.cpu && b.mem && b.net && cpu_split(width)
+}
+
+/// The joined layout. The memory box (with the ARC detail) sits directly
+/// under the CPU bars, and the CPU history beside it under the core grid, in
+/// the CPU box's own frame:
+///
+/// ```text
+/// ╭─ cpu ──────────────────────────────────╮
+/// │ bars                 cores             │
+/// ├─ memory ───────────┬╮ history          │
+/// │ memory + zfs arc   ││                  │
+/// ╰────────────────────╯╰──────────────────╯
+/// ╭─ disks ────────────╮╭─ network ────────╮
+/// ```
+///
+/// The CPU frame's lower edge on the left is the memory box's top border.
+fn draw_joined(f: &mut Frame, area: Rect, v: &View) -> Hit {
+    let b = v.boxes;
+    let a = v.app;
+    let ic = icons(v.icons);
+
+    // Top border, the summary and its gap, then the bars and core grid.
+    let cpu_h = 1 + 2 + cpu_body_lines(v, area.width) as u16;
+    let mem_h = 2 + mem_inner_lines(v, true);
+    // The network box under the history keeps room for a graph row per
+    // direction; the disks box beside it takes the same height.
+    let disks = v.disks.len().min(6) as u16;
+    let lower_h = (2 + disks.max(1)).max(8);
+    let mut cons = vec![Constraint::Length(1), Constraint::Length(cpu_h)];
+    cons.push(if b.proc { Constraint::Length(mem_h + lower_h) } else { Constraint::Min(0) });
+    if b.proc {
+        cons.push(Constraint::Min(6));
+    }
+    let parts = Layout::vertical(cons).split(area);
+    draw_header(f, parts[0], v);
+    let (top, mid) = (parts[1], parts[2]);
+    let cols = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).split(mid);
+    let (left, right) = (cols[0], cols[1]);
+    let mem_h = mem_h.min(mid.height);
+
+    // CPU: an open-bottomed frame round the bars and cores.
+    let mut title = title_span(ic.cpu, &a.cpu_model).to_vec();
+    title.push(Span::styled(format!(" · {} threads ", a.threads), Style::default().fg(DIM)));
+    let block = boxed(title).borders(Borders::TOP | Borders::LEFT | Borders::RIGHT);
+    let inner = block.inner(top);
+    f.render_widget(block, top);
+    draw_cpu_inner(f, inner, top.width, v);
+
+    // The CPU frame's right-hand leg, holding the history.
+    let leg = Rect { y: mid.y, height: mem_h, ..right };
+    let leg_block = Block::default()
+        .borders(Borders::LEFT | Borders::RIGHT | Borders::BOTTOM)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(CHROME));
+    let leg_inner = leg_block.inner(leg);
+    f.render_widget(leg_block, leg);
+    if leg_inner.height > 1 {
+        draw_cpu_history(f, leg_inner, v);
+    }
+
+    draw_mem(f, Rect { y: mid.y, height: mem_h, ..left }, v, true);
+
+    // Where the frames meet: the CPU's left border runs into the memory
+    // box's top border, which runs on into the history leg.
+    let buf = f.buffer_mut();
+    let chrome = Style::default().fg(CHROME);
+    for (x, sym) in [(left.x, "├"), (left.right() - 1, "┬"), (right.x, "╮")] {
+        if let Some(c) = buf.cell_mut((x, mid.y)) {
+            c.set_symbol(sym).set_style(chrome);
+        }
+    }
+
+    let lower = Rect { y: mid.y + mem_h, height: mid.height - mem_h, ..mid };
+    if lower.height >= 3 {
+        draw_disks(f, Rect { y: lower.y, height: lower.height, ..left }, v);
+        draw_net(f, Rect { y: lower.y, height: lower.height, ..right }, v);
+    }
+    if b.proc {
+        draw_procs(f, parts[3], v)
+    } else {
+        Hit::default()
+    }
+}
+
+/// The original layout: CPU box, then memory and disks beside the network,
+/// then processes, each box shown or hidden on its own.
+fn draw_stacked(f: &mut Frame, area: Rect, v: &View) -> Hit {
     let b = v.boxes;
 
-    let mem_rows = mem_rows(v).len() as u16;
+    let mem_rows = mem_rows(v, false).len() as u16;
     let disks = v.disks.len().min(6) as u16;
     let mid_h = ((3 + mem_rows) + (2 + disks.max(1))).max(12);
     let mid = b.mem || b.net;
@@ -365,7 +564,7 @@ pub fn draw(f: &mut Frame, v: &View) -> Hit {
         };
         if b.mem {
             let left = Layout::vertical([Constraint::Length(3 + mem_rows), Constraint::Min(3)]).split(cols[0]);
-            draw_mem(f, left[0], v);
+            draw_mem(f, left[0], v, false);
             draw_disks(f, left[1], v);
         }
         if b.net {
@@ -373,19 +572,11 @@ pub fn draw(f: &mut Frame, v: &View) -> Hit {
         }
         i += 1;
     }
-    let mut hit = Hit::default();
     if b.proc {
-        hit = draw_procs(f, parts[i], v);
+        draw_procs(f, parts[i], v)
+    } else {
+        Hit::default()
     }
-
-    match &v.popup {
-        Some(Popup::Signal(p)) => draw_signal(f, area, p),
-        Some(Popup::Renice(p, n)) => draw_renice(f, area, p, *n),
-        Some(Popup::Help { vim }) => draw_help(f, area, *vim),
-        Some(Popup::Disks { items, cursor }) => draw_disk_menu(f, area, items, *cursor),
-        None => {}
-    }
-    hit
 }
 
 fn draw_header(f: &mut Frame, area: Rect, v: &View) {
@@ -453,6 +644,8 @@ fn cpu_rows(v: &View) -> (Vec<BarRow>, usize) {
         name: String::new(),
         pct: shown,
         hist: None,
+        stack: None,
+        shade: None,
         value: vec![(format!("{:.1} %", raw), value_colour(raw))],
     };
     let mut rows = vec![
@@ -471,6 +664,8 @@ fn cpu_rows(v: &View) -> (Vec<BarRow>, usize) {
             name: String::new(),
             pct: a.temp_bar.get(v.smooth),
             hist: None,
+            stack: None,
+            shade: None,
             value: vec![(format!("{:.0} / {:.0} °C", t, a.temp_crit_c), TEXT)],
         });
     }
@@ -482,6 +677,8 @@ fn cpu_rows(v: &View) -> (Vec<BarRow>, usize) {
             name: String::new(),
             pct: a.watts_bar.get(v.smooth),
             hist: None,
+            stack: None,
+            shade: None,
             value: vec![(format!("{:.1} / {:.0} W", w, l), TEXT)],
         });
     }
@@ -493,6 +690,8 @@ fn cpu_rows(v: &View) -> (Vec<BarRow>, usize) {
             name: String::new(),
             pct: a.freq_bar.get(v.smooth),
             hist: None,
+            stack: None,
+            shade: None,
             value: vec![(format!("{:.0} / {:.0} MHz", fq, max), TEXT)],
         });
     }
@@ -551,11 +750,19 @@ fn draw_cpu(f: &mut Frame, area: Rect, v: &View) {
     let block = boxed(title);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    draw_cpu_inner(f, inner, area.width, v);
+}
+
+/// Everything inside the CPU frame: summary, bars beside (or above) the core
+/// grid, and the history in whatever height is left. `width` is the frame's
+/// outer width, which decides the split as `cpu_body_lines` does.
+fn draw_cpu_inner(f: &mut Frame, inner: Rect, width: u16, v: &View) {
+    let a = v.app;
     if inner.height < 4 || inner.width < 30 {
         return;
     }
 
-    let body = cpu_body_lines(v, area.width) as u16;
+    let body = cpu_body_lines(v, width) as u16;
     let parts = Layout::vertical([
         Constraint::Length(2),
         Constraint::Length(body),
@@ -567,7 +774,7 @@ fn draw_cpu(f: &mut Frame, area: Rect, v: &View) {
     draw_cpu_summary(f, parts[0], v);
 
     let lines = cpu_bar_lines(v);
-    let (bars_area, cores_area) = if cpu_split(area.width) {
+    let (bars_area, cores_area) = if cpu_split(width) {
         let s = Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).split(parts[1]);
         (s[0], s[1])
     } else {
@@ -676,11 +883,18 @@ fn draw_cpu_history(f: &mut Frame, area: Rect, v: &View) {
 
 // ─────────────────────────── memory ───────────────────────────
 
-fn mem_rows(v: &View) -> Vec<BarRow> {
+/// The memory bars. In the joined layout the ZFS ARC row moves down into the
+/// ARC section of the box (`draw_arc_section`), beside its legend.
+fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     let a = v.app;
     let m = &a.mem;
     let ic = icons(v.icons);
     let pair = |used: u64, total: u64| vec![(format!("{} / {}", short_bytes(used), short_bytes(total)), TEXT)];
+    // The ARC's share of USED is shaded, so a ZFS host that looks full shows
+    // at once how much of it the ARC will give back.
+    let shade = m.arc.filter(|arc| m.total > 0 && arc.size <= m.used()).map(|arc| {
+        (m.used() - arc.size) as f64 / m.total as f64 * 100.0
+    });
     let mut rows = vec![
         BarRow {
             icon: ic.memory,
@@ -689,6 +903,8 @@ fn mem_rows(v: &View) -> Vec<BarRow> {
             name: String::new(),
             pct: a.mem_bars[0].get(v.smooth),
             hist: None,
+            stack: None,
+            shade,
             value: pair(m.used(), m.total),
         },
         BarRow {
@@ -698,19 +914,15 @@ fn mem_rows(v: &View) -> Vec<BarRow> {
             name: String::new(),
             pct: a.mem_bars[1].get(v.smooth),
             hist: None,
+            stack: None,
+            shade: None,
             value: pair(m.cache, m.total),
         },
     ];
-    if let Some((size, max)) = m.arc {
-        rows.push(BarRow {
-            icon: ic.arc,
-            icon_colour: VIOLET,
-            class: "ZFS ARC".into(),
-            name: String::new(),
-            pct: a.mem_bars[2].get(v.smooth),
-            hist: None,
-            value: pair(size, max),
-        });
+    if let Some(arc) = m.arc {
+        if !joined {
+            rows.push(arc_row(v, &arc));
+        }
     }
     if m.swap_total > 0 {
         rows.push(BarRow {
@@ -720,13 +932,50 @@ fn mem_rows(v: &View) -> Vec<BarRow> {
             name: String::new(),
             pct: a.mem_bars[3].get(v.smooth),
             hist: None,
+            stack: None,
+            shade: None,
             value: pair(m.swap_used(), m.swap_total),
         });
     }
     rows
 }
 
-fn draw_mem(f: &mut Frame, area: Rect, v: &View) {
+/// Colours of the ARC classes, in `arc_summary -g` order.
+const ARC_CLASSES: [(&str, Color); 4] =
+    [("data", BLUE), ("meta", AMBER), ("dnode", VIOLET), ("other", WARN)];
+
+/// The ZFS ARC row: its classes stacked against `c_max`, with the target size
+/// `c` as a tick on the track.
+fn arc_row(v: &View, arc: &ArcStats) -> BarRow {
+    let ic = icons(v.icons);
+    let amounts = [arc.data, arc.meta, arc.dnode, arc.other];
+    BarRow {
+        icon: ic.arc,
+        icon_colour: VIOLET,
+        class: "ZFS ARC".into(),
+        name: String::new(),
+        pct: 0.0,
+        hist: None,
+        stack: Some(Stack {
+            parts: ARC_CLASSES.iter().zip(amounts).map(|((_, c), n)| (n as f64, *c, "█")).collect(),
+            total: arc.max as f64,
+            marker: Some(arc.target as f64),
+        }),
+        shade: None,
+        value: vec![(format!("{} / {}", short_bytes(arc.size), short_bytes(arc.max)), TEXT)],
+    }
+}
+
+/// Rows the memory box needs inside its border.
+fn mem_inner_lines(v: &View, joined: bool) -> u16 {
+    let arc = if joined && v.app.mem.arc.is_some() { ARC_SECTION } else { 0 };
+    1 + mem_rows(v, joined).len() as u16 + arc
+}
+
+/// Divider, ARC, legend, MFU/MRU, MISSES.
+const ARC_SECTION: u16 = 5;
+
+fn draw_mem(f: &mut Frame, area: Rect, v: &View, joined: bool) {
     let m = &v.app.mem;
     let ic = icons(v.icons);
     let mut title = title_span(ic.memory, "memory").to_vec();
@@ -746,8 +995,103 @@ fn draw_mem(f: &mut Frame, area: Rect, v: &View) {
     spans.extend(figure("   shared ", m.shmem));
     spans.extend(figure("   dirty ", m.dirty));
     f.render_widget(Paragraph::new(Line::from(spans)), Rect { height: 1, ..inner });
+    let rows = mem_rows(v, joined);
     let rest = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
-    render_bar_rows(f.buffer_mut(), rest, &mem_rows(v), &Cols { class: 8, name: 0, value: 17 });
+    render_bar_rows(f.buffer_mut(), rest, &rows, &MEM_COLS);
+    if let (true, Some(arc)) = (joined, m.arc) {
+        let top = rest.y + rows.len() as u16;
+        if top < inner.bottom() {
+            draw_arc_section(f.buffer_mut(), Rect { y: top, height: inner.bottom() - top, ..inner }, v, &arc);
+        }
+    }
+}
+
+const MEM_COLS: Cols = Cols { class: 8, name: 0, value: 17 };
+
+/// The ARC detail under the memory bars: a divider carrying the hit rate and
+/// sizing figures, the stacked ARC row, its legend, the MFU/MRU split and a
+/// one-line history of misses per second.
+fn draw_arc_section(buf: &mut Buffer, area: Rect, v: &View, arc: &ArcStats) {
+    let a = v.app;
+    let ic = icons(v.icons);
+    let row = |i: u16| Rect { y: area.y + i, height: 1, ..area };
+    let fits = |i: u16| i < area.height;
+
+    // Divider: ╌╌ zfs arc · hit 99.2% · target 195G · min 181G · 1.33× ╌╌╌
+    if fits(0) {
+        let r = row(0);
+        let right = r.right().saturating_sub(2);
+        let room = |x: u16| right.saturating_sub(x) as usize;
+        let rule = Style::default().fg(TRACK);
+        let dim = Style::default().fg(DIM);
+        let mut x = put(buf, r.x + 2, r.y, room(r.x + 2), "╌╌ ", rule);
+        x = put(buf, x, r.y, room(x), "zfs arc", Style::default().fg(LABEL));
+        x = put(buf, x, r.y, room(x), "  hit ", dim);
+        // A hit rate is good when high: coloured as the ramp reversed.
+        let (hit, colour) = match a.arc_hit {
+            Some(h) => (format!("{:.1}%", h), value_colour(100.0 - h)),
+            None => ("idle".to_string(), DIM),
+        };
+        x = put(buf, x, r.y, room(x), &hit, Style::default().fg(colour));
+        let mut tail = format!(" · target {} · min {}", short_bytes(arc.target), short_bytes(arc.min));
+        if let Some(ratio) = arc.ratio() {
+            tail.push_str(&format!(" · compressed {:.2}×", ratio));
+        }
+        tail.push(' ');
+        x = put(buf, x, r.y, room(x), &tail, dim);
+        let n = room(x);
+        put(buf, x, r.y, n, &"╌".repeat(n), rule);
+    }
+    if fits(1) {
+        render_bar_rows(buf, row(1), &[arc_row(v, arc)], &MEM_COLS);
+    }
+    // Legend, starting where the bars start: two spaces, glyph, space, label.
+    if fits(2) {
+        let r = row(2);
+        let room = |x: u16| r.right().saturating_sub(x) as usize;
+        let amounts = [arc.data, arc.meta, arc.dnode, arc.other];
+        let mut x = r.x + 2 + 1 + 1 + MEM_COLS.class as u16 + 1;
+        for ((name, colour), n) in ARC_CLASSES.iter().zip(amounts) {
+            x = put(buf, x, r.y, room(x), "■ ", Style::default().fg(*colour));
+            x = put(buf, x, r.y, room(x), &format!("{} {}   ", name, short_bytes(n)), Style::default().fg(DIM));
+        }
+    }
+    if fits(3) {
+        let row3 = BarRow {
+            icon: ic.cache,
+            icon_colour: MINT,
+            class: "MFU/MRU".into(),
+            name: String::new(),
+            pct: 0.0,
+            hist: None,
+            stack: Some(Stack {
+                parts: vec![(arc.mfu as f64, MINT, "█"), (arc.mru as f64, BLUE, "█")],
+                total: (arc.mfu + arc.mru) as f64,
+                marker: None,
+            }),
+            shade: None,
+            value: vec![(short_bytes(arc.mfu), MINT), (" / ".into(), DIM), (short_bytes(arc.mru), BLUE)],
+        };
+        render_bar_rows(buf, row(3), &[row3], &MEM_COLS);
+    }
+    if fits(4) {
+        // Scaled to its own peak, floored so background noise stays flat.
+        let w = MEM_COLS.bar_width(area);
+        let data: Vec<f64> = a.arc_miss_hist.last(w).collect();
+        let peak = data.iter().copied().fold(10.0, f64::max);
+        let row4 = BarRow {
+            icon: ic.iowait,
+            icon_colour: WARN,
+            class: "MISSES".into(),
+            name: String::new(),
+            pct: 0.0,
+            hist: Some(data.iter().map(|m| m / peak * 100.0).collect()),
+            stack: None,
+            shade: None,
+            value: vec![(format!("{}/s", si(a.arc_miss_per_s)), TEXT)],
+        };
+        render_bar_rows(buf, row(4), &[row4], &MEM_COLS);
+    }
 }
 
 fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
@@ -777,6 +1121,8 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
                 name: d.mount.fstype.chars().take(6).collect(),
                 pct: 0.0,
                 hist: Some(d.busy_hist.ring.iter().copied().collect()),
+                stack: None,
+                shade: None,
                 value: vec![
                     dim("r "),
                     (format!("{:>6}", fmt_io(d.read_bps)), io(d.read_bps)),
@@ -1411,6 +1757,27 @@ fn draw_help(f: &mut Frame, area: Rect, vim: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The symbols a stacked bar draws, as one string.
+    fn stacked_symbols(parts: &[f64], total: f64, width: usize) -> String {
+        let s = Stack {
+            parts: parts.iter().map(|v| (*v, BLUE, "█")).collect(),
+            total,
+            marker: None,
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, width as u16, 1));
+        stacked_bar(&mut buf, 0, 0, &s, width);
+        (0..width as u16).map(|x| buf[(x, 0)].symbol().to_string()).collect()
+    }
+
+    #[test]
+    fn stacked_dividers_come_from_the_biggest_part() {
+        // 10 cells: 7 + 1 + 1 filled, 1 track. Two dividers come out of the
+        // first part; the one-cell parts keep their cells.
+        assert_eq!(stacked_symbols(&[7.0, 1.0, 1.0], 10.0, 10), "█████│█│█░");
+        // A single part has no divider.
+        assert_eq!(stacked_symbols(&[5.0], 10.0, 10), "█████░░░░░");
+    }
 
     #[test]
     fn bytes_read_compactly() {

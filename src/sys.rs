@@ -290,10 +290,47 @@ pub struct Mem {
     pub dirty: u64,
     pub swap_total: u64,
     pub swap_free: u64,
-    /// ZFS ARC size and ceiling, when the zfs module is loaded. The ARC is
-    /// counted as *used* by MemAvailable, though most of it is reclaimable,
-    /// so on a ZFS host it explains a "full" machine.
-    pub arc: Option<(u64, u64)>,
+    /// ZFS ARC figures, when the zfs module is loaded. The ARC is counted as
+    /// *used* by MemAvailable, though most of it is reclaimable, so on a ZFS
+    /// host it explains a "full" machine.
+    pub arc: Option<ArcStats>,
+}
+
+/// The ZFS ARC as `/proc/spl/kstat/zfs/arcstats` reports it, in bytes, plus
+/// the lifetime hit and miss counters that per-interval rates come from.
+///
+/// The four classes (data, metadata, dnode, other) are the split that
+/// `arc_summary -g` draws; together they are close to `size` but not equal,
+/// since a few small buffers belong to none of them.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ArcStats {
+    pub size: u64,
+    /// `c`: the size the ARC is currently aiming for.
+    pub target: u64,
+    /// `c_min` and `c_max`: the floor it will not be shrunk below, and the
+    /// ceiling.
+    pub min: u64,
+    pub max: u64,
+    pub data: u64,
+    pub meta: u64,
+    pub dnode: u64,
+    /// Headers, dbufs, bonus buffers, L2ARC headers and ABD waste.
+    pub other: u64,
+    /// Most recently used and most frequently used lists.
+    pub mru: u64,
+    pub mfu: u64,
+    pub hits: u64,
+    pub misses: u64,
+    /// Bytes held as stored on disk, and what they would be uncompressed.
+    pub compressed: u64,
+    pub uncompressed: u64,
+}
+
+impl ArcStats {
+    /// Compression ratio of what the ARC holds, when it holds anything.
+    pub fn ratio(&self) -> Option<f64> {
+        (self.compressed > 0).then(|| self.uncompressed as f64 / self.compressed as f64)
+    }
 }
 
 impl Mem {
@@ -328,21 +365,47 @@ pub fn read_mem() -> Mem {
     }
 }
 
-fn read_arc() -> Option<(u64, u64)> {
-    let s = read("/proc/spl/kstat/zfs/arcstats")?;
-    let mut size = None;
-    let mut max = None;
+fn read_arc() -> Option<ArcStats> {
+    parse_arc(&read("/proc/spl/kstat/zfs/arcstats")?)
+}
+
+/// Parses arcstats text: a two-line header, then `name type value` rows.
+/// `size` and `c_max` are required; any other field an older OpenZFS lacks
+/// reads as zero.
+fn parse_arc(s: &str) -> Option<ArcStats> {
+    let mut f: HashMap<&str, u64> = HashMap::new();
     for line in s.lines() {
         let v: Vec<&str> = line.split_whitespace().collect();
         if v.len() == 3 {
-            match v[0] {
-                "size" => size = v[2].parse().ok(),
-                "c_max" => max = v[2].parse().ok(),
-                _ => {}
+            if let Ok(n) = v[2].parse::<u64>() {
+                f.insert(v[0], n);
             }
         }
     }
-    Some((size?, max?))
+    let g = |k: &str| f.get(k).copied().unwrap_or(0);
+    Some(ArcStats {
+        size: *f.get("size")?,
+        target: g("c"),
+        min: g("c_min"),
+        max: *f.get("c_max")?,
+        data: g("data_size"),
+        meta: g("metadata_size"),
+        dnode: g("dnode_size"),
+        // OpenZFS before 2.0 sums these as other_size; later releases list
+        // them separately. Whichever is present is counted.
+        other: g("hdr_size")
+            + g("dbuf_size")
+            + g("bonus_size")
+            + g("l2_hdr_size")
+            + g("abd_chunk_waste_size")
+            + g("other_size"),
+        mru: g("mru_size"),
+        mfu: g("mfu_size"),
+        hits: g("hits"),
+        misses: g("misses"),
+        compressed: g("compressed_size"),
+        uncompressed: g("uncompressed_size"),
+    })
 }
 
 // ──────────────────────────── Disks ────────────────────────────
@@ -627,6 +690,24 @@ pub fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arcstats_parse_classes_and_counters() {
+        let s = "13 1 0x01 147 39984 1 2\nname                            type data\n\
+                 hits                            4    900\nmisses                          4    100\n\
+                 c                               4    80\nc_min                           4    10\n\
+                 c_max                           4    200\nsize                            4    70\n\
+                 data_size                       4    60\nmetadata_size                   4    5\n\
+                 dnode_size                      4    2\nhdr_size                        4    1\n\
+                 dbuf_size                       4    1\nmfu_size                        4    50\n";
+        let a = parse_arc(s).unwrap();
+        assert_eq!((a.size, a.target, a.min, a.max), (70, 80, 10, 200));
+        assert_eq!((a.data, a.meta, a.dnode, a.other), (60, 5, 2, 2));
+        assert_eq!((a.mfu, a.mru, a.hits, a.misses), (50, 0, 900, 100));
+        assert_eq!(a.ratio(), None);
+        // Without size or c_max there is no ARC to show.
+        assert!(parse_arc("c 4 80\n").is_none());
+    }
 
     #[test]
     fn stat_parses_cores_and_gaps() {

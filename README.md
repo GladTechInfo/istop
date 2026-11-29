@@ -59,7 +59,7 @@ questions that matter on one:
 |---|---|
 | Which guest is this process? | The **WHERE** column names the Proxmox container (`CT 101`) or VM (`VM 105`), or `docker` / `podman`. |
 | Who owns this process inside an unprivileged container? | Users are looked up in that container's own user list, so they show by name rather than as a shifted number such as `100033`. |
-| Is memory really full on a ZFS host? | The ZFS ARC, which the kernel counts as *used* although most of it can be reclaimed, has its own bar. |
+| Is memory really full on a ZFS host? | The ZFS ARC, which the kernel counts as *used* although most of it can be reclaimed, is shaded within USED and has its own section: what it holds, its hit rate and its misses. |
 | How full is the pool? | ZFS pools are shown once each, with space as `zfs list` counts it and I/O from the member disks. |
 | How much of the 10 Gbit/s port is in use? | The network graph's full height is the port's link speed by default. |
 
@@ -81,7 +81,7 @@ changes your defaults by accident.
 | Area | Features |
 |---|---|
 | **CPU** | Busy, user, system, iowait and steal; temperature, package power and clock where available; one bar per thread; ten minutes of history; load averages, running and blocked tasks, context switches and interrupts. |
-| **Memory** | Used, cache and swap; on ZFS hosts, the ARC against its ceiling; available, free, shared and dirty memory. |
+| **Memory** | Used, cache and swap; on ZFS hosts, the ARC against its ceiling, split into data, metadata, dnodes and other, with MFU/MRU, hit rate and misses per second; available, free, shared and dirty memory. |
 | **Disks** | Local filesystems and ZFS pools: space, read and write rates, and a history of how busy each device is. A menu (`d`) chooses which are shown and in what order. |
 | **Network** | Receive and send graphs for one interface, scaled to the link speed, automatically, or to a fixed rate. Follows the busiest physical port unless you choose one. |
 | **Processes** | Flat list or tree; sort by any column; filter; a detail box with CPU history, disk I/O, cgroup and command line; signals and renice; mouse support. |
@@ -544,7 +544,7 @@ column, `g` `G` jump to the first and last process, and the signal menu moves to
 | 3 | **CPU breakdown** | How the processor time was spent; temperature, power and clock bars where available. |
 | 4 | **Per-thread bars** | One bar per hardware thread. |
 | 5 | **CPU history** | Ten minutes of total CPU busy. |
-| 6 | **Memory** | Used, cache, ZFS ARC and swap. |
+| 6 | **Memory** | Used, cache, ZFS ARC and swap; on ZFS hosts, what the ARC holds, its hit rate and misses. |
 | 7 | **Disks** | Local filesystems and ZFS pools: busy history, rates, space. |
 | 8 | **Network** | Receive and send graphs for one interface. |
 | 9 | **Processes** | The process list or tree. |
@@ -554,6 +554,18 @@ column, `g` `G` jump to the first and last process, and the signal menu moves to
 Bars are coloured cell by cell along a ramp from green through amber to red, so a bar's colour at
 its tip says how full it is before you read the number. The dotted part of each row is the empty
 track. Figures follow the same colours.
+
+A bar made of parts of a whole — the ZFS ARC's classes, MFU against MRU — gives each part its own
+colour instead, with a grey `│` between parts. The dividers take their cells from the biggest
+part, so a part only one cell wide stays visible.
+
+### Layout
+
+On a terminal 110 columns wide or more, with the CPU, memory and network boxes all shown, the
+memory box sits directly under the CPU bars, and the CPU history beside it under the per-thread
+bars, inside the CPU box's frame. Disks and network follow underneath. On a narrower terminal, or
+with any of those three boxes hidden (`1`, `2`, `3`), each box is drawn whole, one under another, and the
+memory box shows the ARC as a single bar.
 
 ### Header (1)
 
@@ -597,10 +609,19 @@ The box title names the CPU model and the number of hardware threads.
 | `available` | Memory that could be given to a new program without swapping — the kernel's own estimate (`MemAvailable`). |
 | `free` | Memory not used for anything. Low `free` is normal; Linux uses spare memory as cache. |
 | `shared`, `dirty` | Shared memory (`tmpfs` and similar), and data waiting to be written to disk. |
-| **USED** | Total minus available. |
+| **USED** | Total minus available. On a ZFS host, the ARC's share is drawn as `▒`: the kernel counts the ARC in USED although most of it can be reclaimed. |
 | **CACHE** | File cache and reclaimable kernel memory. |
-| **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum. The kernel counts the ARC in USED although most of it can be reclaimed, so this bar shows how much of USED is ARC. |
 | **SWAP** | Swap in use against swap total. |
+| **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into the classes `arc_summary -g` shows — data (blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs and bonus buffers). An amber `│` on the track marks the size the ARC is aiming for (`c`). |
+
+On ZFS hosts with the wide layout, the memory box ends with an ARC section:
+
+| Item | Meaning |
+|---|---|
+| `zfs arc` line | The hit rate over the last interval (`idle` when nothing was read), the target size `c`, the floor `c_min` the ARC will not be shrunk below, and the compression ratio of what it holds. |
+| Legend | The size of each class in the ZFS ARC bar. |
+| **MFU/MRU** | The ARC's most frequently used list against its most recently used list. Data read once sits in MRU; data read again moves to MFU. |
+| **MISSES** | ARC misses per second, one column per second, scaled to its own peak; the figure is the current rate. A burst is reads the ARC could not serve. |
 
 ### Disks (7)
 
@@ -847,7 +868,7 @@ which makes them directly rather than through the C library.
 | `config.rs` | The configuration file: parsing, defaults and saving. |
 | `clock.rs` | Local time from `/etc/localtime` (TZif), without a date library. |
 | `ui.rs` | Rendering with ratatui; bars and graphs are written cell by cell. |
-| `theme.rs` | Colour ramp and glyphs, shared with igtop and iztop. |
+| `theme.rs` | Colour ramp and glyphs. The glyphs and the ramp's hues are shared with igtop and iztop. |
 
 ```mermaid
 flowchart LR
@@ -879,7 +900,7 @@ flowchart LR
 | Power and limit | RAPL package energy counters and `constraint_0_power_limit_uw` in `/sys/class/powercap`. Root only. |
 | Load, uptime | `/proc/loadavg`, `/proc/uptime`. |
 | Memory | `/proc/meminfo`; USED is `MemTotal − MemAvailable`. |
-| ZFS ARC | `/proc/spl/kstat/zfs/arcstats` (`size`, `c_max`). |
+| ZFS ARC | `/proc/spl/kstat/zfs/arcstats`: `size`, `c`, `c_min`, `c_max`; `data_size`, `metadata_size`, `dnode_size`, and as other `hdr_size`, `dbuf_size`, `bonus_size`, `l2_hdr_size`, `abd_chunk_waste_size` (or `other_size` before OpenZFS 2.0); `mru_size`, `mfu_size`; `hits` and `misses` for the hit rate; `compressed_size` and `uncompressed_size` for the ratio. |
 | Filesystems | `/proc/mounts` filtered to local types (ext2/3/4, XFS, Btrfs, ZFS, VFAT, exFAT, F2FS, NTFS, bcachefs, JFS, ReiserFS, NILFS2), space from `statvfs`. |
 | ZFS pools | `zfs list -Hp -d 0` every 10 s; members from `zpool list -vHP` every minute. |
 | Disk rates and busy | `/proc/diskstats`: sectors read and written, and milliseconds with I/O in flight. |
