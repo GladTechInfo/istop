@@ -6,7 +6,7 @@
 [![Rust 1.88 or later](https://img.shields.io/badge/rust-1.88%2B-orange)](#11-development)
 ![Platform: Linux x86-64](https://img.shields.io/badge/platform-Linux%20x86--64-lightgrey)
 
-![istop live on a 44-thread Proxmox VE host under load, then the guests view and the tree, in real time](docs/images/istop-live.gif)
+![istop 0.5.3 on a 44-thread Proxmox VE host, switching the guest CPU and memory columns to the right edge and back](docs/images/istop-live.gif)
 
 **Install** — on any x86-64 Linux, one command installs the latest release (`.deb`, `.rpm` or a
 static binary, checked against the release's `SHA256SUMS`):
@@ -95,28 +95,35 @@ changes your defaults by accident.
 
 ## 3. Screenshots
 
-All screenshots and animations are genuine captures of istop on a Proxmox VE host — a 44-thread
-Xeon with 252 GiB of memory, four ZFS pools, a 10 Gbit/s port, and its own VMs and containers —
-during a few minutes of extra load: six `xz` processes, a download and a large file read from a
-pool. To keep the host private, its name, the CPU's model number, pool names, three website names
-and one file path were replaced after capture (the host appears as `node1`), cell for cell; every
-figure, colour and layout is as istop drew it.
+These screenshots and animations show istop 0.5.3 running in a 212-column terminal on a
+44-thread Proxmox VE host with 252 GiB of memory and four ZFS pools during its normal workload.
+The host appears as `node1`. Identifying names and process arguments have been anonymised.
 
 **The whole screen, with each area numbered** — explained in
 [Understanding the Interface](#8-understanding-the-interface).
 
 ![istop: annotated interface](docs/images/istop-interface-annotated.png)
 
-**The detail box** (`Enter`) for the busiest process, above the process list.
+**The detail box** (`Enter`) for a selected process, above the process list.
 
 ![istop: process detail box](docs/images/istop-detail.png)
 
-**Guests first** (`v`) — one row per Proxmox VM and container, its processes added together, in
-VMID order; `Enter` on a guest row lists its processes, and `e` switches to the tree.
+**Guests first** (`v`) shows one row per Proxmox VM or container. Press `Enter` to expand a guest.
+The animation expands the PBS container, moves its live columns to the right edge and back with
+`Shift+V`, then switches to the process tree.
 
-![istop: guests view, a guest expanded, then the tree](docs/images/istop-guests-tree.gif)
+![PBS expanded, with live CPU and memory columns switching positions before tree view](docs/images/istop-guests-tree.gif)
 
-![istop: guests view](docs/images/istop-guests.png)
+**Beside the guest name (default).** CPU%, MEM and MEM% follow the process name. CORES and ALLOC
+show the guest's configured capacity.
+
+![Expanded PBS guest with CPU%, MEM and MEM% beside the process name](docs/images/istop-guests-expanded.png)
+
+**At the right edge (Shift+V).** The same guest remains expanded. Its live figures and those of
+its child processes now line up at the far right. Press `Shift+V` again to switch back, or `Shift+W`
+to save the current position.
+
+![Same expanded PBS guest with CPU%, MEM and MEM% at the right edge](docs/images/istop-guests-right.png)
 
 **Tree view** (`e`) — each process under its parent.
 
@@ -400,13 +407,11 @@ processes. Press `?` at any time for the list of keys, and `q` to quit. A larger
 
 ![Filter typed in the process box title](docs/images/istop-filter.png)
 
-*After `/`, `x`, `z`, `Enter`: the list shows only processes matching `xz` (1) — the busy `xz`
-processes and the `timeout` commands that started them.*
+*The process title shows the active filter, `pve`.*
 
-![A guest row expanded](docs/images/istop-guests-expanded.png)
+![Collapsed guests with live CPU and memory beside their names](docs/images/istop-guests.png)
 
-*After `v`, then `Enter` on the first guest row: the container's processes are listed beneath it,
-with their users by name from the container's own user list.*
+*Press `Enter` on a guest to inspect its processes and their owners.*
 
 ### Troubleshooting
 
@@ -671,8 +676,7 @@ speed (bridges, most virtual NICs) are drawn automatically under `link`.
 
 ![CPU % of the whole machine](docs/images/istop-per-machine.png)
 
-*After `c`: the title reads `cpu % of the machine`, and each single-threaded `xz` process reads
-about 2.3 % of this 44-thread machine instead of 100 %.*
+*After `c`, the title reads `cpu % of the machine`. Each process is measured against all 44 threads.*
 
 ### The detail box
 
