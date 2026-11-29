@@ -144,7 +144,7 @@ pub struct App {
     pub freq_bar: Damped,
 
     pub mem: Mem,
-    /// USED, CACHE, ARC, SWAP.
+    /// USED, CACHE (no longer drawn as a bar), ARC, SWAP.
     pub mem_bars: [Damped; 4],
     /// ARC hit rate over the last interval, %. None before the second sample
     /// and over an interval with no ARC reads at all.

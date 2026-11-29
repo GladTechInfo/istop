@@ -895,47 +895,35 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     let m = &a.mem;
     let ic = icons(v.icons);
     let pair = |used: u64, total: u64| vec![(format!("{} / {}", short_bytes(used), short_bytes(total)), TEXT)];
-    // On a ZFS host USED is drawn in parts, like the ARC bar: everything but
-    // the ARC, the clean ARC, and the ARC's dirty data. A host that looks full
-    // shows at once how much the ARC will give back, and a big write shows
-    // its backlog. Without ZFS it is a plain ramp bar.
-    let stack = m.arc.filter(|arc| m.total > 0 && arc.size <= m.used()).map(|arc| {
-        let dirty = arc.dirty.min(arc.size);
-        Stack {
-            parts: vec![
-                ((m.used() - arc.size) as f64, USED_REST, "█"),
-                ((arc.size - dirty) as f64, USED_ARC, "█"),
-                (dirty as f64, DIRTY, "█"),
-            ],
-            total: m.total as f64,
-            marker: None,
-            keep_thin: false,
-        }
+    // USED is drawn in parts, used | cache | arc: everything but the ARC, the
+    // page cache, then (on a ZFS host) the clean ARC and the ARC's dirty data.
+    // A host that looks full shows at once how much the caches will give back,
+    // and a big write shows its backlog. The cache's own figure is in the line
+    // above the bars.
+    let arc = m.arc.filter(|arc| arc.size <= m.used());
+    let (arc_size, dirty) = arc.map_or((0, 0), |arc| (arc.size, arc.dirty.min(arc.size)));
+    let stack = (m.total > 0).then(|| Stack {
+        parts: vec![
+            ((m.used() - arc_size) as f64, USED_REST, "█"),
+            (m.cache as f64, TITLE, "█"),
+            ((arc_size - dirty) as f64, USED_ARC, "█"),
+            (dirty as f64, DIRTY, "█"),
+        ],
+        total: m.total as f64,
+        marker: None,
+        keep_thin: false,
     });
-    let mut rows = vec![
-        BarRow {
-            icon: ic.memory,
-            icon_colour: BLUE,
-            class: "USED".into(),
-            name: String::new(),
-            pct: a.mem_bars[0].get(v.smooth),
-            hist: None,
-            stack,
-            shade: None,
-            value: pair(m.used(), m.total),
-        },
-        BarRow {
-            icon: ic.cache,
-            icon_colour: TITLE,
-            class: "CACHE".into(),
-            name: String::new(),
-            pct: a.mem_bars[1].get(v.smooth),
-            hist: None,
-            stack: None,
-            shade: None,
-            value: pair(m.cache, m.total),
-        },
-    ];
+    let mut rows = vec![BarRow {
+        icon: ic.memory,
+        icon_colour: BLUE,
+        class: "USED".into(),
+        name: String::new(),
+        pct: a.mem_bars[0].get(v.smooth),
+        hist: None,
+        stack,
+        shade: None,
+        value: pair(m.used(), m.total),
+    }];
     if let Some(arc) = m.arc {
         if !joined {
             rows.push(arc_row(v, &arc));
@@ -1022,6 +1010,8 @@ fn draw_mem(f: &mut Frame, area: Rect, v: &View, joined: bool) {
     let mut spans = vec![Span::raw("  ")];
     spans.extend(figure("available ", m.available));
     spans.extend(figure("   free ", m.free));
+    spans.push(Span::styled("   cache ", Style::default().fg(DIM)));
+    spans.push(Span::styled(short_bytes(m.cache), Style::default().fg(TITLE)));
     spans.extend(figure("   shared ", m.shmem));
     spans.extend(figure("   dirty ", m.dirty));
     if let Some(arc) = m.arc {

@@ -614,9 +614,9 @@ The box title names the CPU model and the number of hardware threads.
 | Title figure | Total memory. |
 | `available` | Memory that could be given to a new program without swapping — the kernel's own estimate (`MemAvailable`). |
 | `free` | Memory not used for anything. Low `free` is normal; Linux uses spare memory as cache. |
+| `cache` | The page cache: `Cached` (file contents, including shared memory and tmpfs), `Buffers` and `SReclaimable`. Most of it is given back when programs need memory. The ZFS ARC is not part of it. |
 | `shared`, `dirty` | Shared memory (`tmpfs` and similar), and data waiting to be written to disk. |
-| **USED** | Total minus available. On a ZFS host it is drawn in parts: everything but the ARC (blue), the clean ARC (violet) and ZFS dirty data not yet written (red). The kernel counts the ARC in USED although most of it can be given back when programs need memory. |
-| **CACHE** | The page cache against total memory: `Cached` (file contents, including shared memory and tmpfs), `Buffers` and `SReclaimable` (kernel caches that can be freed). Most of it is given back when programs need memory. The ZFS ARC is not part of it; it is in USED and the ZFS ARC bar, so on a ZFS host CACHE holds only what other filesystems have cached. |
+| **USED** | Total minus available, drawn in parts in the order used \| cache \| arc: everything but the ARC (blue), the page cache (cyan), then on a ZFS host the clean ARC (violet) and ZFS dirty data not yet written (red). The figure on the right is USED alone. The kernel counts the ARC in USED although most of it can be given back when programs need memory. |
 | **SWAP** | Swap in use against swap total. |
 | **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into data on the most frequently used list (MFU, green), data on the most recently used list (MRU, blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs, bonus buffers, and data on neither list — dirty data not yet written and blocks read once and not kept). Data read once sits in MRU; data read again moves to MFU. An amber `│` on the track marks the size the ARC is aiming for (`c`); it is drawn only on the empty track, so it is hidden while the ARC is at or above its target. |
 
