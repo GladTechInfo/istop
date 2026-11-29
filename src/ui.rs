@@ -35,6 +35,7 @@ pub struct View<'a> {
     pub desc: bool,
     pub tree: bool,
     pub guests: bool,
+    pub guest_metrics_right: bool,
     pub per_core: bool,
     pub filter: &'a str,
     pub editing: bool,
@@ -587,8 +588,8 @@ fn draw_header(f: &mut Frame, area: Rect, v: &View) {
     let a = v.app;
     let ic = icons(v.icons);
     let mut spans = vec![
-        Span::styled(" istop", Style::default().fg(TITLE).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  {}", a.host), Style::default().fg(TEXT)),
+        Span::styled(format!(" {}", a.host), Style::default().fg(TITLE).add_modifier(Modifier::BOLD)),
+        Span::styled("  istop", Style::default().fg(DIM)),
     ];
     if let Some(c) = &a.own_container {
         spans.push(Span::styled(format!(" ({})", c), Style::default().fg(BLUE)));
@@ -1359,15 +1360,31 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
     let gaps = cols.len() - 1;
     let fixed: usize = cols.iter().map(|c| c.width).sum::<usize>() + gaps + 2;
     let flex = (inner.width as usize).saturating_sub(fixed).max(8);
-    let widths: Vec<usize> = cols.iter().map(|c| if c.width == 0 { flex } else { c.width }).collect();
-    let xs: Vec<u16> = widths
-        .iter()
-        .scan(inner.x + 1, |x, w| {
-            let at = *x;
-            *x += *w as u16 + 1;
-            Some(at)
-        })
-        .collect();
+    let gcols = guest_cols(v.rows, flex);
+    let allocation_width = [gcols.cores, gcols.mem].into_iter()
+        .filter(|w| *w > 0).map(|w| w + 2).sum::<usize>();
+    let mut widths = cols.each_ref().map(|c| if c.width == 0 { flex } else { c.width });
+    let mut xs = [0u16; 10];
+    let mut allocation_x = 0;
+    if v.guests {
+        let name_room = flex.saturating_sub(allocation_width).max(8);
+        widths[3] = if v.guest_metrics_right { name_room } else { name_room.min(32) };
+    }
+    let order = if v.guests && !v.guest_metrics_right {
+        [0, 1, 2, 3, 7, 8, 9, 4, 5, 6]
+    } else {
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    };
+    let mut next_x = inner.x + 1;
+    for i in order {
+        xs[i] = next_x;
+        next_x += widths[i] as u16 + 1;
+        let before_allocation = if v.guest_metrics_right { 3 } else { 9 };
+        if v.guests && i == before_allocation {
+            allocation_x = next_x;
+            next_x += allocation_width as u16;
+        }
+    }
 
     let buf = f.buffer_mut();
     let y = inner.y;
@@ -1383,7 +1400,13 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
     let hit = Hit { rows: Rect { y: inner.y + 1, height: page as u16, ..inner } };
     let colours = ramp_cells(CPU_BAR);
     let threads = v.app.threads.max(1) as f64;
-    let gcols = guest_cols(v.rows, widths[3]);
+    if gcols.cores > 0 && v.guests {
+        put(buf, allocation_x, y, gcols.cores, "CORES", Style::default().fg(DIM));
+    }
+    if gcols.mem > 0 && v.guests {
+        let mem_x = allocation_x + if gcols.cores > 0 { gcols.cores as u16 + 2 } else { 0 };
+        put(buf, mem_x, y, gcols.mem, "ALLOC", Style::default().fg(DIM));
+    }
     for (row, r) in v.rows.iter().skip(v.offset).take(page).enumerate() {
         let p = &*r.p;
         let y = inner.y + 1 + row as u16;
@@ -1446,25 +1469,17 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
             }
         };
         if r.guest {
-            // Lined up with the other guests: marker, name, then the cores
-            // and memory right-aligned in their own columns, dots between.
-            let at = start + gcols.mark as u16;
-            x = put(buf, at, y, end.saturating_sub(at) as usize, &cut(&name, gcols.name), bold(Style::default().fg(name_colour)));
-            let (cores, mem) = r.alloc.clone().unwrap_or_default();
-            let mut parts = Vec::new();
-            if gcols.cores > 0 {
-                parts.push(format!("{:>w$}", cores, w = gcols.cores));
-            }
-            if gcols.mem > 0 {
-                parts.push(format!("{:>w$}", mem, w = gcols.mem));
-            }
-            if !parts.is_empty() {
-                let ax = at + gcols.name as u16 + 2;
-                if ax > x + 2 {
-                    let n = (ax - x - 2) as usize;
-                    put(buf, x + 1, y, n, &"·".repeat(n), Style::default().fg(TRACK));
+            let at = (start + gcols.mark as u16).min(end);
+            let room = (end - at) as usize;
+            x = put(buf, at, y, room, &cut(&name, room), bold(Style::default().fg(name_colour)));
+            if let Some((cores, mem)) = &r.alloc {
+                let mut ax = allocation_x;
+                for (value, width) in [(cores, gcols.cores), (mem, gcols.mem)] {
+                    if width > 0 {
+                        put(buf, ax, y, width, &format!("{value:>width$}"), Style::default().fg(DIM));
+                        ax += width as u16 + 2;
+                    }
                 }
-                x = put(buf, ax, y, end.saturating_sub(ax) as usize, &parts.join("  "), Style::default().fg(DIM));
             }
         } else {
             x = put(buf, x, y, (end.saturating_sub(x)) as usize, &name, bold(Style::default().fg(name_colour)));
@@ -1731,6 +1746,7 @@ pub fn help_lines(vim: bool) -> Vec<(&'static str, &'static str)> {
         ("E", "fold / unfold every branch"),
         ("v", "VMs and containers first, one row each (Proxmox)"),
         ("Enter", "on a guest row: list / hide its processes"),
+        ("Shift+V", "guest CPU and memory: beside name / right edge"),
         ("o", "guest order: by VMID, VMs first, containers first"),
         ("u", "pause the process list"),
         ("c", "cpu % of one thread or of the machine"),

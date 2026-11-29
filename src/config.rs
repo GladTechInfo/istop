@@ -19,6 +19,7 @@ pub struct Config {
     /// Proxmox VMs and containers first, one row each, their processes added
     /// together.
     pub guests: bool,
+    pub guest_metrics_right: bool,
     pub guest_order: GuestOrder,
     /// Process CPU as a share of one thread (top) rather than of the machine.
     pub per_core: bool,
@@ -93,6 +94,7 @@ impl Default for Config {
             reverse: false,
             tree: false,
             guests: false,
+            guest_metrics_right: false,
             guest_order: GuestOrder::Vmid,
             per_core: true,
             kernel_threads: true,
@@ -231,6 +233,7 @@ impl Config {
                     "reverse" => c.reverse = parse_bool(v)?,
                     "tree" => c.tree = parse_bool(v)?,
                     "guests" => c.guests = parse_bool(v)?,
+                    "guest_metrics_right" => c.guest_metrics_right = parse_bool(v)?,
                     "guest_order" => {
                         c.guest_order =
                             GuestOrder::parse(v).ok_or(format!("\"{}\" is not vm-first ct-first vmid", v))?
@@ -304,6 +307,8 @@ guests = {}
 # Guest rows: vmid (by VMID, VMs and containers mixed), or each type by VMID:
 # vm-first, ct-first (the Proxmox tree's default).
 guest_order = {}
+# Align guest CPU and memory columns to the right edge (Shift+V).
+guest_metrics_right = {}
 # Process CPU % of one thread, as top shows it (true), or of the whole machine (false).
 per_core = {}
 # List kernel threads.
@@ -345,6 +350,7 @@ disk_hidden = {}
             self.tree,
             self.guests,
             self.guest_order.name(),
+            self.guest_metrics_right,
             self.per_core,
             self.kernel_threads,
             self.smooth,

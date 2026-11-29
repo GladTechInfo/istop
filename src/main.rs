@@ -612,6 +612,7 @@ fn run_tui(
                 desc: ui.desc,
                 tree: ui.cfg.tree,
                 guests: ui.cfg.guests,
+                guest_metrics_right: ui.cfg.guest_metrics_right,
                 per_core: ui.cfg.per_core,
                 filter: &ui.filter,
                 editing: ui.mode == Mode::Filter,
@@ -893,6 +894,11 @@ fn handle_key(
         KeyCode::Char('v') => {
             ui.cfg.guests = !ui.cfg.guests;
             ui.follow = ui.selected > 0;
+        }
+        KeyCode::Char('V') if ui.cfg.guests => {
+            ui.cfg.guest_metrics_right = !ui.cfg.guest_metrics_right;
+            let position = if ui.cfg.guest_metrics_right { "right edge" } else { "beside name" };
+            ui.say(format!("guest CPU and memory: {position}"), false);
         }
         KeyCode::Char('o') if ui.cfg.guests => {
             ui.cfg.guest_order = ui.cfg.guest_order.next();

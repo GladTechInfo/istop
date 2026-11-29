@@ -469,6 +469,7 @@ back.*
 | `e` | Tree view | Switches between the flat list and the tree. |
 | `E` | Fold or unfold all | In tree view: folds every branch, or unfolds them all if any are folded. |
 | `v` | Guests first | On Proxmox VE: one row per VM and container, its processes added together, above the host's own processes (title: **guests first**). `Enter` on a guest row lists or hides its processes. Signals and renice act on single processes only. |
+| `Shift+V` | Guest CPU and memory columns | In guests first, move CPU%, MEM and MEM% between the guest name and the right edge. Shift+W saves the position. |
 | `o` | Guest order | With guests first: by VMID alone, VMs and containers mixed (`vmid`); VMs then containers (`vm-first`); or containers then VMs (`ct-first`, the Proxmox tree's default), each type in VMID order. |
 | `u` | Pause the list | Freezes the process list (title: **list paused**) while the rest keeps updating, so rows stop moving while you read or select. |
 | `c` | CPU % basis | Switches between a share of **one thread** (as `top`: four busy threads read 400) and a share of the **whole machine**. The process box title says which. |
@@ -569,7 +570,7 @@ memory box shows the ARC as a single bar.
 
 ### Header (1)
 
-`istop`, the host name, the clock (local time, read from `/etc/localtime`), `up` and the time since
+The host name in bold cyan, `istop`, the clock (local time, read from `/etc/localtime`), `up` and the time since
 boot, then the sampling interval. On a laptop, the battery's charge (and draw, where reported)
 appears; if istop itself runs inside a container, its type (`docker`, `podman`, `lxc` and so on)
 is shown. Messages such as `sent TERM to 1234` or `network graph scale: 100Mbit/s` appear here
@@ -661,7 +662,7 @@ speed (bridges, most virtual NICs) are drawn automatically under `link`.
 | **PID** | Process ID. |
 | **WHERE** | `CT n` or `VM n` on Proxmox VE, `docker`, `podman`, or `host`. |
 | **USER** | The owner; inside an unprivileged container, the name from that container's own user list. |
-| **PROCESS** | The program name, followed by its arguments in a dimmer colour. In tree view, branches are drawn with `├─` and `└─`; an unfolded parent is marked `-`, and a folded one `+N` (in amber, with N its number of children) — its row then shows the totals of the whole branch. With guests first (`v`), a guest row shows the guest's name in blue, marked `+N` with N its number of processes, then what its configuration allows, dimmed: `22 cores · 16.0G` (a VM's vCPUs and memory; a container's core and memory limits, where set). PID, USER and NI are blank, and the figures are the sums of all its processes, whatever the filter. A faint dotted line fills the rest of the column on every row, to lead the eye to the figures. |
+| **PROCESS** | The program name, followed by its arguments in a dimmer colour. In tree view, branches are drawn with `├─` and `└─`; an unfolded parent is marked `-`, and a folded one `+N` (in amber, with N its number of children) — its row then shows the totals of the whole branch. With guests first (`v`), a guest row shows the guest's name in blue, marked `+N` with N its number of processes, with CPU%, MEM and MEM% beside the name by default. CORES and ALLOC show its configured capacity, for example 22 cores and 16.0G (a VM's vCPUs and memory; a container's core and memory limits, where set). PID, USER and NI are blank, and the figures are the sums of all its processes, whatever the filter. A faint dotted line fills the rest of the column on every row, to lead the eye to the figures. |
 | **NI** | Nice value: −20 (highest priority) to 19 (lowest). |
 | **THR** | Number of threads. |
 | **TIME** | CPU time used since the process started (minutes:seconds.hundredths). |
@@ -752,6 +753,7 @@ mkdir -p ~/.config/istop && istop --default-config > ~/.config/istop/istop.conf
 | `reverse` | `true`, `false` | `false` | Sort the opposite way. |
 | `tree` | `true`, `false` | `false` | Start in tree view. |
 | `guests` | `true`, `false` | `false` | Proxmox VMs and containers first, one row each. |
+| `guest_metrics_right` | true, false | false | Place guest CPU and memory columns at the right edge. Shift+V switches their position. |
 | `guest_order` | `vmid`, `vm-first`, `ct-first` | `vmid` | Order of the guest rows: by VMID, or each type by VMID. |
 | `per_core` | `true`, `false` | `true` | CPU % of one thread (`true`) or of the machine. |
 | `kernel_threads` | `true`, `false` | `true` | List kernel threads. |
