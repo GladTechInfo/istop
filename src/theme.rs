@@ -63,6 +63,11 @@ pub const MINT: Color = Color::Rgb(112, 212, 124); // green
 pub const WARN: Color = Color::Rgb(232, 128, 128); // red
 pub const AMBER: Color = Color::Rgb(240, 192, 96);
 pub const VIOLET: Color = Color::Rgb(169, 139, 230);
+/// The parts of USED on a ZFS host: everything but the ARC in USED's own
+/// blue, the clean ARC in the ARC's violet, and ZFS dirty data in red.
+pub const USED_REST: Color = BLUE;
+pub const USED_ARC: Color = VIOLET;
+pub const DIRTY: Color = WARN;
 /// The grey line between the parts of a stacked bar (ZFS ARC classes,
 /// MFU/MRU), lighter than the track so it reads as a border, not a gap.
 pub const DIVIDER: Color = Color::Rgb(125, 135, 150);

@@ -77,7 +77,9 @@ DISKS:
 
 MEMORY:
     USED is total minus MemAvailable. On a ZFS host the kernel counts the ARC
-    in USED though most of it can be reclaimed; its own bar shows how much.
+    in USED though most of it can be reclaimed, so USED is drawn in three
+    parts: blue for everything but the ARC, violet for the clean ARC, and red
+    for ZFS dirty data (written, not yet on disk).
 ";
 
 const INTERVAL_STEPS: [u64; 7] = [100, 250, 500, 1000, 2000, 5000, 10_000];

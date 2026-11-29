@@ -324,6 +324,11 @@ pub struct ArcStats {
     /// Bytes held as stored on disk, and what they would be uncompressed.
     pub compressed: u64,
     pub uncompressed: u64,
+    /// `anon_size`: buffers that belong to no list yet, which is ZFS's dirty
+    /// data — writes accepted from programs but not yet on disk. It is part
+    /// of `size`, and cannot be given back until the next transaction group
+    /// has written it out.
+    pub dirty: u64,
 }
 
 impl ArcStats {
@@ -405,6 +410,7 @@ fn parse_arc(s: &str) -> Option<ArcStats> {
         misses: g("misses"),
         compressed: g("compressed_size"),
         uncompressed: g("uncompressed_size"),
+        dirty: g("anon_size"),
     })
 }
 
@@ -699,11 +705,13 @@ mod tests {
                  c_max                           4    200\nsize                            4    70\n\
                  data_size                       4    60\nmetadata_size                   4    5\n\
                  dnode_size                      4    2\nhdr_size                        4    1\n\
-                 dbuf_size                       4    1\nmfu_size                        4    50\n";
+                 dbuf_size                       4    1\nmfu_size                        4    50\n\
+                 anon_size                       4    3\n";
         let a = parse_arc(s).unwrap();
         assert_eq!((a.size, a.target, a.min, a.max), (70, 80, 10, 200));
         assert_eq!((a.data, a.meta, a.dnode, a.other), (60, 5, 2, 2));
         assert_eq!((a.mfu, a.mru, a.hits, a.misses), (50, 0, 900, 100));
+        assert_eq!(a.dirty, 3);
         assert_eq!(a.ratio(), None);
         // Without size or c_max there is no ARC to show.
         assert!(parse_arc("c 4 80\n").is_none());

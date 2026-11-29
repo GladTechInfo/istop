@@ -203,11 +203,15 @@ struct Stack {
     parts: Vec<(f64, Color, &'static str)>,
     total: f64,
     marker: Option<f64>,
+    /// Give every part above zero at least one cell. Off where a part is
+    /// nearly always a sliver (ZFS dirty data in USED) and a permanent cell
+    /// would overstate it.
+    keep_thin: bool,
 }
 
 /// Draws a `Stack` `width` cells long. Each part's end is rounded from the
-/// running sum, so the parts add up to the whole; a part above zero still
-/// gets at least one cell, so a thin class never disappears.
+/// running sum, so the parts add up to the whole; with `keep_thin`, a part
+/// above zero still gets at least one cell, so a thin class never disappears.
 ///
 /// A grey `│` divides each part from the next. The divider cells are taken
 /// from the biggest part, so the small parts keep every cell they have and
@@ -223,7 +227,7 @@ fn stacked_bar(buf: &mut Buffer, x: u16, y: u16, s: &Stack, width: usize) {
             }
             acc += v;
             let end = (acc / s.total * width as f64).round() as usize;
-            let n = end.saturating_sub(owner.len()).max(1);
+            let n = end.saturating_sub(owner.len()).max(usize::from(s.keep_thin));
             owner.extend(std::iter::repeat_n(k, n));
         }
     }
@@ -890,10 +894,22 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     let m = &a.mem;
     let ic = icons(v.icons);
     let pair = |used: u64, total: u64| vec![(format!("{} / {}", short_bytes(used), short_bytes(total)), TEXT)];
-    // The ARC's share of USED is shaded, so a ZFS host that looks full shows
-    // at once how much of it the ARC will give back.
-    let shade = m.arc.filter(|arc| m.total > 0 && arc.size <= m.used()).map(|arc| {
-        (m.used() - arc.size) as f64 / m.total as f64 * 100.0
+    // On a ZFS host USED is drawn in parts, like the ARC bar: everything but
+    // the ARC, the clean ARC, and the ARC's dirty data. A host that looks full
+    // shows at once how much the ARC will give back, and a big write shows
+    // its backlog. Without ZFS it is a plain ramp bar.
+    let stack = m.arc.filter(|arc| m.total > 0 && arc.size <= m.used()).map(|arc| {
+        let dirty = arc.dirty.min(arc.size);
+        Stack {
+            parts: vec![
+                ((m.used() - arc.size) as f64, USED_REST, "█"),
+                ((arc.size - dirty) as f64, USED_ARC, "█"),
+                (dirty as f64, DIRTY, "█"),
+            ],
+            total: m.total as f64,
+            marker: None,
+            keep_thin: false,
+        }
     });
     let mut rows = vec![
         BarRow {
@@ -903,8 +919,8 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
             name: String::new(),
             pct: a.mem_bars[0].get(v.smooth),
             hist: None,
-            stack: None,
-            shade,
+            stack,
+            shade: None,
             value: pair(m.used(), m.total),
         },
         BarRow {
@@ -960,6 +976,7 @@ fn arc_row(v: &View, arc: &ArcStats) -> BarRow {
             parts: ARC_CLASSES.iter().zip(amounts).map(|((_, c), n)| (n as f64, *c, "█")).collect(),
             total: arc.max as f64,
             marker: Some(arc.target as f64),
+            keep_thin: true,
         }),
         shade: None,
         value: vec![(format!("{} / {}", short_bytes(arc.size), short_bytes(arc.max)), TEXT)],
@@ -994,6 +1011,12 @@ fn draw_mem(f: &mut Frame, area: Rect, v: &View, joined: bool) {
     spans.extend(figure("   free ", m.free));
     spans.extend(figure("   shared ", m.shmem));
     spans.extend(figure("   dirty ", m.dirty));
+    if let Some(arc) = m.arc {
+        // ZFS keeps its own dirty data in the ARC, not the page cache, so the
+        // figure above misses it; it is the last part of USED.
+        spans.push(Span::styled("   zfs dirty ", Style::default().fg(DIM)));
+        spans.push(Span::styled(short_bytes(arc.dirty), Style::default().fg(DIRTY)));
+    }
     f.render_widget(Paragraph::new(Line::from(spans)), Rect { height: 1, ..inner });
     let rows = mem_rows(v, joined);
     let rest = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
@@ -1068,6 +1091,7 @@ fn draw_arc_section(buf: &mut Buffer, area: Rect, v: &View, arc: &ArcStats) {
                 parts: vec![(arc.mfu as f64, MINT, "█"), (arc.mru as f64, BLUE, "█")],
                 total: (arc.mfu + arc.mru) as f64,
                 marker: None,
+                keep_thin: true,
             }),
             shade: None,
             value: vec![(short_bytes(arc.mfu), MINT), (" / ".into(), DIM), (short_bytes(arc.mru), BLUE)],
@@ -1764,6 +1788,7 @@ mod tests {
             parts: parts.iter().map(|v| (*v, BLUE, "█")).collect(),
             total,
             marker: None,
+            keep_thin: true,
         };
         let mut buf = Buffer::empty(Rect::new(0, 0, width as u16, 1));
         stacked_bar(&mut buf, 0, 0, &s, width);

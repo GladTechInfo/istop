@@ -59,7 +59,7 @@ questions that matter on one:
 |---|---|
 | Which guest is this process? | The **WHERE** column names the Proxmox container (`CT 101`) or VM (`VM 105`), or `docker` / `podman`. |
 | Who owns this process inside an unprivileged container? | Users are looked up in that container's own user list, so they show by name rather than as a shifted number such as `100033`. |
-| Is memory really full on a ZFS host? | The ZFS ARC, which the kernel counts as *used* although most of it can be reclaimed, is shaded within USED and has its own section: what it holds, its hit rate and its misses. |
+| Is memory really full on a ZFS host? | The ZFS ARC, which the kernel counts as *used* although most of it can be reclaimed, is set apart within USED, as is ZFS's dirty data (writes not yet on disk), and has its own section: what it holds, its hit rate and its misses. |
 | How full is the pool? | ZFS pools are shown once each, with space as `zfs list` counts it and I/O from the member disks. |
 | How much of the 10 Gbit/s port is in use? | The network graph's full height is the port's link speed by default. |
 
