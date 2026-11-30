@@ -6,7 +6,7 @@
 # may lag the latest release; the AUR copy is always current.
 
 pkgname=istop
-pkgver=0.5.4
+pkgver=0.5.5
 pkgrel=1
 pkgdesc='Terminal system monitor: CPU, memory, disks, ZFS pools, network and processes, with per-container attribution'
 arch=('x86_64')
@@ -17,7 +17,7 @@ makedepends=('cargo')
 # The release profile strips the binary, so a -debug package would be empty.
 options=('!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('8949e04c31d4db736d6f6f6cc8d7ac13d8218e5cbdd7fdab963fd40f4e166a68')
+sha256sums=('51f3ab00ee6dd1084802c23064c76a73c94f06c5aadbc00131d9cedafeadab21')
 
 prepare() {
   cd "$pkgname-$pkgver"
