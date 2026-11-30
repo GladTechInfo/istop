@@ -340,6 +340,15 @@ impl ArcStats {
         self.data.saturating_sub(self.mfu_data + self.mru_data)
     }
 
+    /// The ARC's parts in bar order: data on the most frequently used list,
+    /// data on the most recently used list, metadata, dnodes, and the rest
+    /// (other buffers, plus data on neither list: ZFS dirty data and uncached
+    /// reads, small and short-lived). Each byte of `size` lands in exactly one
+    /// part, so they add up to it (bar a few kilobytes of kernel rounding).
+    pub fn parts(&self) -> [u64; 5] {
+        [self.mfu_data, self.mru_data, self.meta, self.dnode, self.other + self.data_off_list()]
+    }
+
     /// Compression ratio of what the ARC holds, when it holds anything.
     pub fn ratio(&self) -> Option<f64> {
         (self.compressed > 0).then(|| self.uncompressed as f64 / self.compressed as f64)

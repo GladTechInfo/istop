@@ -144,8 +144,18 @@ pub struct App {
     pub freq_bar: Damped,
 
     pub mem: Mem,
-    /// USED, CACHE (no longer drawn as a bar), ARC, SWAP.
-    pub mem_bars: [Damped; 4],
+    /// Where each part of the USED bar ends, as % of total memory: used,
+    /// cache, clean ARC, ZFS dirty. The last one is where the bar ends.
+    ///
+    /// Stacked bars are smoothed by their part *ends* rather than the parts
+    /// themselves. The ends are in order, and the filter keeps them in order,
+    /// so the parts never overlap or push the bar past its true end while
+    /// memory moves from one part to another.
+    pub used_ends: [Damped; 4],
+    /// Where each part of the ZFS ARC bar ends, as % of `c_max`, in the order
+    /// of `ArcStats::parts`.
+    pub arc_ends: [Damped; 5],
+    pub swap_bar: Damped,
     /// ARC hit rate over the last interval, %. None before the second sample
     /// and over an interval with no ARC reads at all.
     pub arc_hit: Option<f64>,
@@ -210,7 +220,9 @@ impl App {
             freq_max_mhz: None,
             freq_bar: Damped::default(),
             mem: Mem::default(),
-            mem_bars: [Damped::default(); 4],
+            used_ends: [Damped::default(); 4],
+            arc_ends: [Damped::default(); 5],
+            swap_bar: Damped::default(),
             arc_hit: None,
             arc_miss_per_s: 0.0,
             arc_miss_hist: History::default(),
@@ -317,10 +329,13 @@ impl App {
         self.mem = sys::read_mem();
         let m = &self.mem;
         let pct = |a: u64, b: u64| if b > 0 { (a as f64 / b as f64 * 100.0).clamp(0.0, 100.0) } else { 0.0 };
-        self.mem_bars[0].raw = pct(m.in_use(), m.total);
-        self.mem_bars[1].raw = pct(m.cache, m.total);
-        self.mem_bars[2].raw = m.arc.map(|a| pct(a.size, a.max)).unwrap_or(0.0);
-        self.mem_bars[3].raw = pct(m.swap_used(), m.swap_total);
+        let (rest, cache, arc) = m.in_use_split();
+        let dirty = m.arc.map_or(0, |a| a.dirty).min(arc);
+        set_ends(&mut self.used_ends, &[rest, cache, arc - dirty, dirty], m.total);
+        if let Some(a) = m.arc {
+            set_ends(&mut self.arc_ends, &a.parts(), a.max);
+        }
+        self.swap_bar.raw = pct(m.swap_used(), m.swap_total);
 
         // ARC hit rate and misses: rates from the lifetime counters. The
         // counters only rise, so a fall means the module was reloaded and
@@ -458,7 +473,9 @@ impl App {
         self.cpu_bars
             .iter()
             .chain([&self.temp_bar, &self.freq_bar, &self.watts_bar])
-            .chain(self.mem_bars.iter())
+            .chain(self.used_ends.iter())
+            .chain(self.arc_ends.iter())
+            .chain([&self.swap_bar])
             .map(|d| step(d, main))
             .chain(self.cores.iter().map(|d| step(d, core)))
             .collect()
@@ -471,13 +488,61 @@ impl App {
             .chain(std::iter::once(&mut self.temp_bar))
             .chain(std::iter::once(&mut self.freq_bar))
             .chain(std::iter::once(&mut self.watts_bar))
-            .chain(self.mem_bars.iter_mut())
+            .chain(self.used_ends.iter_mut())
+            .chain(self.arc_ends.iter_mut())
+            .chain(std::iter::once(&mut self.swap_bar))
     }
+}
+
+/// Sets the raw ends of a stacked bar's parts from their sizes: each end is
+/// the running sum so far, as % of `total`, capped at 100.
+fn set_ends(ends: &mut [Damped], parts: &[u64], total: u64) {
+    let mut acc = 0u64;
+    for (d, &n) in ends.iter_mut().zip(parts) {
+        acc += n;
+        d.raw = if total > 0 { (acc as f64 / total as f64 * 100.0).min(100.0) } else { 0.0 };
+    }
+}
+
+/// The part sizes a stacked bar draws, back from its (smoothed or raw) ends,
+/// as % of the whole.
+pub fn parts_from_ends(ends: &[Damped], smooth: bool) -> Vec<f64> {
+    let mut prev = 0.0;
+    ends.iter()
+        .map(|d| {
+            let end = d.get(smooth).max(prev);
+            let part = end - prev;
+            prev = end;
+            part
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stacked_ends_round_trip_and_never_cross() {
+        let mut ends = [Damped::default(); 3];
+        set_ends(&mut ends, &[10, 30, 60], 200);
+        let raw: Vec<f64> = ends.iter().map(|d| d.raw).collect();
+        assert_eq!(raw, vec![5.0, 20.0, 50.0]);
+        assert_eq!(parts_from_ends(&ends, false), vec![5.0, 15.0, 30.0]);
+        // Memory moves from the second part to the first: the first end rises
+        // (fast attack) while the last stays put. Mid-glide the parts still
+        // add up to no more than the whole bar.
+        for d in ends.iter_mut() {
+            d.shown = d.raw;
+        }
+        set_ends(&mut ends, &[40, 0, 60], 200);
+        for d in ends.iter_mut() {
+            d.glide(0.05, 0.1, 0.5);
+        }
+        let p = parts_from_ends(&ends, true);
+        assert!(p.iter().all(|x| *x >= 0.0));
+        assert!((p.iter().sum::<f64>() - 50.0).abs() < 1e-9);
+    }
 
     #[test]
     fn history_is_one_column_per_second() {

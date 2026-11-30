@@ -4,7 +4,7 @@
 //! as igtop does: a label, bar and figure share one row, and each cell of a
 //! bar gets its own colour from the ramp — a stock gauge paints one flat colour.
 
-use crate::app::{App, Damped, Disk, Net};
+use crate::app::{parts_from_ends, App, Damped, Disk, Net};
 use crate::config::{self, Boxes, NetScale};
 use crate::procs::{self, Proc, Row, SortKey};
 use crate::sys::ArcStats;
@@ -902,16 +902,11 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     // minus free) without overlap, so the bar ends where free memory starts,
     // at the figure on the right; see `Mem::in_use_split`. The cache's own
     // figure is in the line above.
-    let (rest, cache, arc_size) = m.in_use_split();
-    let dirty = m.arc.map_or(0, |arc| arc.dirty).min(arc_size);
+    // The parts are smoothed by their ends; see `App::used_ends`.
+    let colours = [USED_REST, TITLE, USED_ARC, DIRTY];
     let stack = (m.total > 0).then(|| Stack {
-        parts: vec![
-            (rest as f64, USED_REST, "█"),
-            (cache as f64, TITLE, "█"),
-            ((arc_size - dirty) as f64, USED_ARC, "█"),
-            (dirty as f64, DIRTY, "█"),
-        ],
-        total: m.total as f64,
+        parts: parts_from_ends(&a.used_ends, v.smooth).into_iter().zip(colours).map(|(p, c)| (p, c, "█")).collect(),
+        total: 100.0,
         marker: None,
         keep_thin: false,
     });
@@ -920,7 +915,7 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
         icon_colour: BLUE,
         class: "USED".into(),
         name: String::new(),
-        pct: a.mem_bars[0].get(v.smooth),
+        pct: 0.0,
         hist: None,
         stack,
         shade: None,
@@ -937,7 +932,7 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
             icon_colour: AMBER,
             class: "SWAP".into(),
             name: String::new(),
-            pct: a.mem_bars[3].get(v.smooth),
+            pct: a.swap_bar.get(v.smooth),
             hist: None,
             stack: None,
             shade: None,
@@ -947,20 +942,11 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     rows
 }
 
-/// The parts of the ZFS ARC bar, in order: data on the most frequently used
-/// list, data on the most recently used list, then metadata, dnodes and the
-/// rest. Each byte of `size` lands in exactly one part, so they add up to the
-/// ARC's size (bar a few kilobytes of rounding in the kernel's counters).
+/// The parts of the ZFS ARC bar with their legend names and colours, in the
+/// order of `ArcStats::parts`.
 fn arc_parts(arc: &ArcStats) -> [(&'static str, Color, u64); 5] {
-    [
-        ("mfu", MINT, arc.mfu_data),
-        ("mru", BLUE, arc.mru_data),
-        ("meta", AMBER, arc.meta),
-        ("dnode", VIOLET, arc.dnode),
-        // Data on neither list (ZFS dirty data, uncached reads) is small and
-        // short-lived, so it is counted with the other buffers.
-        ("other", WARN, arc.other + arc.data_off_list()),
-    ]
+    let [mfu, mru, meta, dnode, other] = arc.parts();
+    [("mfu", MINT, mfu), ("mru", BLUE, mru), ("meta", AMBER, meta), ("dnode", VIOLET, dnode), ("other", WARN, other)]
 }
 
 /// The ZFS ARC row: its parts stacked against `c_max`, with the target size
@@ -975,9 +961,14 @@ fn arc_row(v: &View, arc: &ArcStats) -> BarRow {
         pct: 0.0,
         hist: None,
         stack: Some(Stack {
-            parts: arc_parts(arc).iter().map(|(_, c, n)| (*n as f64, *c, "█")).collect(),
-            total: arc.max as f64,
-            marker: Some(arc.target as f64),
+            // Smoothed by the parts' ends; see `App::used_ends`.
+            parts: parts_from_ends(&v.app.arc_ends, v.smooth)
+                .into_iter()
+                .zip(arc_parts(arc))
+                .map(|(p, (_, c, _))| (p, c, "█"))
+                .collect(),
+            total: 100.0,
+            marker: (arc.max > 0).then(|| arc.target as f64 / arc.max as f64 * 100.0),
             keep_thin: true,
         }),
         shade: None,
