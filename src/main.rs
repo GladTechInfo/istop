@@ -385,7 +385,8 @@ enum Mode {
     Signal(i32),
     /// Choosing a nice value for this PID.
     Renice(i32, i32),
-    Help,
+    /// The help window, scrolled down this many lines.
+    Help(usize),
     /// The disks menu, cursor on this row of `Ui::disk_items`.
     Disks(usize),
 }
@@ -574,7 +575,7 @@ fn run_tui(
             let popup = match ui.mode {
                 Mode::Signal(pid) => find(pid).map(ui::Popup::Signal),
                 Mode::Renice(pid, n) => find(pid).map(|p| ui::Popup::Renice(p, n)),
-                Mode::Help => Some(ui::Popup::Help { vim: ui.cfg.vim_keys }),
+                Mode::Help(scroll) => Some(ui::Popup::Help { vim: ui.cfg.vim_keys, scroll }),
                 Mode::Disks(cursor) => Some(ui::Popup::Disks {
                     items: ui
                         .disk_items
@@ -773,8 +774,21 @@ fn handle_key(
             }
             return Flow::Go;
         }
-        Mode::Help => {
-            ui.mode = Mode::Normal;
+        Mode::Help(scroll) => {
+            // The arrow and page keys scroll a help window taller than the
+            // screen; any other key closes it, as before.
+            let height = crossterm::terminal::size().map(|(_, h)| h).unwrap_or(24);
+            let max = ui::help_max_scroll(ui.cfg.vim_keys, height);
+            let step = height.saturating_sub(4).max(1) as usize;
+            ui.mode = match k.code {
+                KeyCode::Up => Mode::Help(scroll.saturating_sub(1)),
+                KeyCode::Down => Mode::Help((scroll + 1).min(max)),
+                KeyCode::PageUp => Mode::Help(scroll.saturating_sub(step)),
+                KeyCode::PageDown => Mode::Help((scroll + step).min(max)),
+                KeyCode::Home => Mode::Help(0),
+                KeyCode::End => Mode::Help(max),
+                _ => Mode::Normal,
+            };
             return Flow::Go;
         }
         Mode::Signal(pid) => {
@@ -852,7 +866,7 @@ fn handle_key(
         KeyCode::Esc if !ui.filter.is_empty() => ui.filter.clear(),
         KeyCode::Esc if app.detail.is_some() => app.detail = None,
         KeyCode::Esc => return Flow::Quit,
-        KeyCode::Char('?') | KeyCode::F(1) => ui.mode = Mode::Help,
+        KeyCode::Char('?') | KeyCode::F(1) => ui.mode = Mode::Help(0),
 
         KeyCode::Up => ui.select(ui.selected.saturating_sub(1), len),
         KeyCode::Down => ui.select(ui.selected + 1, len),

@@ -73,20 +73,28 @@ pub struct History {
 }
 
 impl History {
-    pub fn add(&mut self, value: f64, dt: f64) {
-        self.acc += value * dt;
-        self.acc_t += dt;
-        while self.acc_t >= 1.0 {
-            let mean = self.acc / self.acc_t;
+    /// Adds a sample: `value` held for the `dt` seconds just ended.
+    ///
+    /// The sample is split at every second boundary it crosses. The piece
+    /// before a boundary closes the current column, each whole second after
+    /// it is a column at the sample's own value, and only the piece after the
+    /// last boundary is carried, still at the sample's value. Carrying the
+    /// column's blended mean instead would leak each column into the next.
+    pub fn add(&mut self, value: f64, mut dt: f64) {
+        while self.acc_t + dt >= 1.0 {
+            let take = 1.0 - self.acc_t;
+            // `acc` now covers exactly one second, so it is the column's mean.
+            let mean = self.acc + value * take;
             if self.ring.len() == HISTORY {
                 self.ring.pop_front();
             }
             self.ring.push_back(mean);
-            // The remainder carries into the next column with the same mean,
-            // which is exact for a value held across the boundary.
-            self.acc_t -= 1.0;
-            self.acc = mean * self.acc_t;
+            dt -= take;
+            self.acc = 0.0;
+            self.acc_t = 0.0;
         }
+        self.acc += value * dt;
+        self.acc_t += dt;
     }
 
     pub fn last(&self, n: usize) -> impl Iterator<Item = f64> + '_ {
@@ -586,6 +594,42 @@ mod tests {
         h.add(50.0, 0.5);
         assert_eq!(h.ring.len(), 3);
         assert!(h.ring.iter().all(|v| (*v - 50.0).abs() < 1e-9));
+    }
+
+    /// The columns `samples` (value, seconds) produce.
+    fn columns(samples: &[(f64, f64)]) -> Vec<f64> {
+        let mut h = History::default();
+        for &(v, dt) in samples {
+            h.add(v, dt);
+        }
+        h.ring.iter().copied().collect()
+    }
+
+    fn assert_columns(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-9, "{got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn history_splits_a_sample_at_the_second_boundary() {
+        // Each second holds 250 ms of the 100% sample.
+        assert_columns(&columns(&[(0.0, 0.75), (100.0, 0.5), (0.0, 0.75)]), &[25.0, 25.0]);
+    }
+
+    #[test]
+    fn history_leaves_no_tail_after_a_spike() {
+        // A one-second spike 50 ms out of step with the columns: 50 ms of it
+        // in one column, 950 ms in the next, then nothing.
+        let mut s = vec![(0.0, 0.95), (100.0, 1.0)];
+        s.extend([(0.0, 1.0); 4]);
+        assert_columns(&columns(&s), &[5.0, 95.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn history_spreads_a_long_sample_over_its_seconds() {
+        assert_columns(&columns(&[(0.0, 0.75), (100.0, 2.5), (0.0, 0.75)]), &[25.0, 100.0, 100.0, 25.0]);
     }
 
     #[test]

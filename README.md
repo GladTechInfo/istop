@@ -440,7 +440,7 @@ Press `?` or `F1` in istop for this list. Help closes on any key.
 |---|---|---|
 | `q`, `Ctrl+C` | Quit | Restores the terminal and exits. |
 | `Esc` | Close, clear or quit | Clears an active filter first; otherwise closes the detail box; otherwise quits. |
-| `?`, `F1` | Help | Shows every key; any key closes it. |
+| `?`, `F1` | Help | Shows every key, the menus' included. On a short screen `↑` `↓` `PgUp` `PgDn` `Home` `End` scroll it (the title then says so); any other key closes it. |
 | `Space` | Pause or resume | Stops sampling and freezes the display. Every rate starts afresh on resume. In tree view, `Space` folds or unfolds the selected branch instead. |
 | `+` (or `=`) | Sample faster | Steps the interval down: 10000 → 5000 → 2000 → 1000 → 500 → 250 → 100 ms. In tree view, unfolds the selected branch instead. |
 | `-` (or `_`) | Sample slower | Steps the interval up the same ladder. In tree view, folds the selected branch instead. |
@@ -684,6 +684,10 @@ speed (bridges, most virtual NICs) are drawn automatically under `link`.
 | **TIME** | CPU time used since the process started (minutes:seconds.hundredths). |
 | Bar, **CPU%** | CPU use over the last sample, of one thread by default (`c` changes the basis). |
 | **MEM**, **MEM%** | Resident memory, and its share of total memory. |
+
+When the box is too narrow for every column, TIME goes first, then THR, then NI; PROCESS keeps at
+least 8 cells, and CPU%, MEM and MEM% always stay. Below that (about 72 columns) the box says how wide
+to make the terminal instead of drawing over its own border.
 
 ![CPU % of the whole machine](docs/images/istop-per-machine.png)
 

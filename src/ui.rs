@@ -16,7 +16,8 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 pub enum Popup<'a> {
     Signal(&'a Proc),
     Renice(&'a Proc, i32),
-    Help { vim: bool },
+    /// The help window, scrolled down this many lines.
+    Help { vim: bool, scroll: usize },
     /// The disks menu: (name, filesystem, shown), in order, and the cursor.
     Disks { items: Vec<(String, String, bool)>, cursor: usize },
 }
@@ -216,9 +217,11 @@ struct Stack {
 /// running sum, so the parts add up to the whole; with `keep_thin`, a part
 /// above zero still gets at least one cell, so a thin class never disappears.
 ///
-/// A grey `│` divides each part from the next. The divider cells are taken
-/// from the biggest part, so the small parts keep every cell they have and
-/// the bar keeps its length.
+/// A grey `│` divides each part from the next. Each divider cell is taken
+/// from whichever part has the most cells at that moment, never from a part's
+/// last cell, so every part stays visible and the bar keeps its length. A
+/// divider no part can pay for is left out: the colours still tell the parts
+/// apart, and the bar never reads fuller than its parts.
 fn stacked_bar(buf: &mut Buffer, x: u16, y: u16, s: &Stack, width: usize) {
     // Which part each filled cell belongs to.
     let mut owner: Vec<usize> = Vec::new();
@@ -236,8 +239,10 @@ fn stacked_bar(buf: &mut Buffer, x: u16, y: u16, s: &Stack, width: usize) {
     }
     let filled = owner.len();
 
-    // Insert the dividers (None), then give back as many cells as they took
-    // from the biggest part, keeping at least one of its own.
+    // Insert the dividers (None), then pay for each with one cell from the
+    // part that has the most cells left, keeping at least one of its own;
+    // ties go to the earlier part. A divider nothing can pay for is removed,
+    // so the bar is never longer than `filled`.
     let mut seq: Vec<Option<usize>> = Vec::with_capacity(filled + s.parts.len());
     for (i, &k) in owner.iter().enumerate() {
         if i > 0 && owner[i - 1] != k {
@@ -245,19 +250,16 @@ fn stacked_bar(buf: &mut Buffer, x: u16, y: u16, s: &Stack, width: usize) {
         }
         seq.push(Some(k));
     }
-    let extra = seq.len() - filled;
-    let biggest = (0..s.parts.len()).max_by_key(|k| owner.iter().filter(|o| *o == k).count());
-    if let Some(big) = biggest {
-        let own = owner.iter().filter(|o| **o == big).count();
-        let mut take = extra.min(own.saturating_sub(1));
-        seq.retain(|c| {
-            if take > 0 && *c == Some(big) {
-                take -= 1;
-                false
-            } else {
-                true
-            }
-        });
+    let mut own: Vec<usize> = (0..s.parts.len()).map(|k| owner.iter().filter(|o| **o == k).count()).collect();
+    for _ in 0..seq.len() - filled {
+        let donor = (0..own.len()).filter(|&k| own[k] > 1).rev().max_by_key(|&k| own[k]);
+        if let Some(k) = donor {
+            own[k] -= 1;
+        }
+        // The donor's last cell, or with no donor the last divider.
+        if let Some(i) = seq.iter().rposition(|c| *c == donor) {
+            seq.remove(i);
+        }
     }
     let mut cells: Vec<(&str, Color)> = seq
         .iter()
@@ -432,7 +434,7 @@ pub fn draw(f: &mut Frame, v: &View) -> Hit {
     match &v.popup {
         Some(Popup::Signal(p)) => draw_signal(f, area, p),
         Some(Popup::Renice(p, n)) => draw_renice(f, area, p, *n),
-        Some(Popup::Help { vim }) => draw_help(f, area, *vim),
+        Some(Popup::Help { vim, scroll }) => draw_help(f, area, *vim, *scroll),
         Some(Popup::Disks { items, cursor }) => draw_disk_menu(f, area, items, *cursor),
         None => {}
     }
@@ -1308,6 +1310,37 @@ fn guest_cols(rows: &[Row], width: usize) -> GuestCols {
     GuestCols { mark, name: name.min(width.saturating_sub(mark)), cores: 0, mem: 0 }
 }
 
+/// The narrowest the PROCESS column is drawn.
+const PROC_NAME_MIN: usize = 8;
+
+/// The columns left out, one at a time, when the table is wider than its box:
+/// TIME, then THR, then NI. CPU%, MEM and MEM% always stay.
+const PROC_DROP_ORDER: [usize; 3] = [6, 5, 4];
+
+/// Fits the process table into a box `inner` cells wide: which columns are
+/// shown, and the PROCESS width. The budget is every shown column, a one-cell
+/// gap between each pair and a cell of padding at each end. None when even
+/// the reduced table does not fit.
+fn proc_layout(inner: usize) -> Option<([bool; 10], usize)> {
+    let cols = columns();
+    let mut shown = [true; 10];
+    let need = |shown: &[bool; 10]| {
+        let n = shown.iter().filter(|s| **s).count();
+        let widths: usize = cols.iter().zip(shown).filter(|(_, s)| **s).map(|(c, _)| c.width).sum();
+        widths + (n - 1) + 2
+    };
+    let mut drop = PROC_DROP_ORDER.iter();
+    while need(&shown) + PROC_NAME_MIN > inner {
+        shown[*drop.next()?] = false;
+    }
+    Some((shown, inner - need(&shown)))
+}
+
+/// The narrowest inner width `proc_layout` accepts.
+fn proc_min_width() -> usize {
+    (0..).find(|w| proc_layout(*w).is_some()).unwrap_or(0)
+}
+
 /// Height of the detail box inside the process box.
 const DETAIL_H: u16 = 9;
 
@@ -1341,9 +1374,17 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
     let block = boxed(title);
     let mut inner = block.inner(area);
     f.render_widget(block, area);
-    if inner.height < 2 || inner.width < 40 {
+    if inner.height < 2 {
         return Hit::default();
     }
+    let Some((shown, flex)) = proc_layout(inner.width as usize) else {
+        // Too narrow even without TIME, THR and NI: say so rather than draw
+        // columns across the border.
+        let border = (area.width - inner.width) as usize;
+        let msg = format!(" widen to {} columns for the process list", proc_min_width() + border);
+        put(f.buffer_mut(), inner.x, inner.y, inner.width as usize, &msg, Style::default().fg(DIM));
+        return Hit::default();
+    };
 
     if let Some(d) = v.app.detail.as_ref() {
         if inner.height > DETAIL_H + 4 {
@@ -1353,17 +1394,28 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
     }
 
     let cols = columns();
-    let gaps = cols.len() - 1;
-    let fixed: usize = cols.iter().map(|c| c.width).sum::<usize>() + gaps + 2;
-    let flex = (inner.width as usize).saturating_sub(fixed).max(8);
-    let gcols = guest_cols(v.rows, flex);
-    let allocation_width = [gcols.cores, gcols.mem].into_iter()
-        .filter(|w| *w > 0).map(|w| w + 2).sum::<usize>();
-    let mut widths = cols.each_ref().map(|c| if c.width == 0 { flex } else { c.width });
+    let mut gcols = guest_cols(v.rows, flex);
+    let alloc_w = |g: &GuestCols| [g.cores, g.mem].into_iter().filter(|w| *w > 0).map(|w| w + 2).sum::<usize>();
+    // The cores and memory come out of the PROCESS column, which keeps its
+    // minimum for the processes listed under a guest: cores give way first,
+    // then memory, as in `guest_cols`.
+    if flex < alloc_w(&gcols) + PROC_NAME_MIN {
+        gcols.cores = 0;
+    }
+    if flex < alloc_w(&gcols) + PROC_NAME_MIN {
+        gcols.mem = 0;
+    }
+    let allocation_width = alloc_w(&gcols);
+    // A column left out has no width, so nothing is drawn for it.
+    let mut widths: [usize; 10] = std::array::from_fn(|i| match (shown[i], cols[i].width) {
+        (false, _) => 0,
+        (true, 0) => flex,
+        (true, w) => w,
+    });
     let mut xs = [0u16; 10];
     let mut allocation_x = 0;
     if v.guests {
-        let name_room = flex.saturating_sub(allocation_width).max(8);
+        let name_room = flex - allocation_width;
         widths[3] = if v.guest_metrics_right { name_room } else { name_room.min(32) };
     }
     let order = if v.guests && !v.guest_metrics_right {
@@ -1373,6 +1425,10 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
     };
     let mut next_x = inner.x + 1;
     for i in order {
+        // A column left out takes its gap with it.
+        if !shown[i] {
+            continue;
+        }
         xs[i] = next_x;
         next_x += widths[i] as u16 + 1;
         let before_allocation = if v.guest_metrics_right { 3 } else { 9 };
@@ -1717,27 +1773,32 @@ fn draw_disk_menu(f: &mut Frame, area: Rect, items: &[(String, String, bool)], c
 }
 
 /// The help window's text: (keys, what they do). A blank key starts a section.
+/// Every key istop answers to is here, menus included.
 pub fn help_lines(vim: bool) -> Vec<(&'static str, &'static str)> {
     let mut v = vec![
         ("", "general"),
         ("q  Ctrl+C", "quit"),
-        ("?  F1", "this help"),
+        ("Esc", "clear filter, else close details, else quit"),
+        ("?  F1", "this help; any other key closes it"),
+        ("↑ ↓ PgUp PgDn", "in this help: scroll (Home End: top, bottom)"),
         ("space", "pause sampling (in tree view: fold)"),
-        ("+  -", "faster / slower refresh (in tree view: unfold / fold)"),
+        ("+ =   - _", "faster / slower refresh (tree view: unfold / fold)"),
         ("1 2 3 4", "show or hide the cpu, memory, network, process box"),
         ("d", "disks menu: choose and order the disks shown"),
-        ("z", "ZFS pool r/w: member disks, or logical (ARC hits in)"),
+        ("z", "ZFS pool r/w: member disks or logical (ARC hits in)"),
         ("s", "damped or raw bars"),
         ("i", "Nerd Font icons or ASCII"),
         ("Shift+W", "save current settings to the config file"),
-        ("Ctrl+Z", "suspend"),
+        ("Ctrl+Z", "suspend; fg resumes"),
         ("", "processes"),
         ("↑ ↓ PgUp PgDn", "select"),
         ("Home End", "first / last"),
         ("← →", "sort column"),
         ("r", "reverse the sort"),
-        ("/  f", "filter; Enter keeps it, Esc clears it"),
-        ("Enter", "detail box for the selected process"),
+        ("/  f", "filter: type to narrow, Backspace deletes"),
+        ("", "  Enter keeps the filter, Esc clears it"),
+        ("Delete", "clear the filter"),
+        ("Enter", "detail box for the selected process, or close it"),
         ("e", "tree view"),
         ("space + -", "in the tree: fold / unfold the selected branch"),
         ("E", "fold / unfold every branch"),
@@ -1748,9 +1809,22 @@ pub fn help_lines(vim: bool) -> Vec<(&'static str, &'static str)> {
         ("u", "pause the process list"),
         ("c", "cpu % of one thread or of the machine"),
         ("t", "show or hide kernel threads"),
-        ("k", "signal menu (K with vim keys)"),
-        ("N", "renice"),
-        ("mouse", "click selects, click again opens details, wheel scrolls"),
+        ("N", "renice the selected process"),
+        ("mouse", "click selects, again opens details; wheel scrolls"),
+        ("", "signal menu (k, or K with vim keys)"),
+        ("letter / digit", "send the signal listed against it"),
+        ("any other key", "cancel"),
+        ("", "renice (N)"),
+        ("↑ ↓  + = -", "raise / lower the nice value, -20 … 19"),
+        ("Enter", "apply"),
+        ("any other key", "cancel"),
+        ("", "disks menu (d)"),
+        ("↑ ↓ Home End", "select"),
+        ("space  Enter", "show / hide the selected disk"),
+        ("Shift+↑ ↓  + = -", "move it up / down"),
+        ("r", "default order, every disk shown"),
+        ("Shift+W", "save"),
+        ("Esc  d  q", "close"),
         ("", "network"),
         ("n  b", "next / previous interface"),
         ("a", "back to the busiest interface"),
@@ -1760,23 +1834,36 @@ pub fn help_lines(vim: bool) -> Vec<(&'static str, &'static str)> {
         v.push(("", "vim keys"));
         v.push(("j k  g G", "down, up, first, last"));
         v.push(("h l", "sort column"));
+        v.push(("K", "signal menu (k moves up)"));
+        v.push(("K J", "in the disks menu: move the selected disk up / down"));
     }
     v
 }
 
-fn draw_help(f: &mut Frame, area: Rect, vim: bool) {
+/// The help window is three rows taller than its text, at most the screen.
+/// How far its text can scroll on a screen `height` rows tall.
+pub fn help_max_scroll(vim: bool, height: u16) -> usize {
+    help_lines(vim).len().saturating_sub(height.saturating_sub(3) as usize)
+}
+
+fn draw_help(f: &mut Frame, area: Rect, vim: bool, scroll: usize) {
     let items = help_lines(vim);
     let h = (items.len() as u16 + 3).min(area.height);
-    let inner = popup(f, area, 74, h, "help", TITLE);
+    let scroll = scroll.min(help_max_scroll(vim, area.height));
+    // Say it scrolls only when it has to.
+    let title = if help_max_scroll(vim, area.height) > 0 { "help · ↑ ↓ scroll" } else { "help" };
+    let inner = popup(f, area, 74, h, title, TITLE);
     let lines: Vec<Line> = items
         .into_iter()
+        .skip(scroll)
         .map(|(k, what)| {
-            if k.is_empty() {
+            if k.is_empty() && !what.starts_with(' ') {
                 Line::from(Span::styled(format!(" {}", what), Style::default().fg(TITLE).add_modifier(Modifier::BOLD)))
             } else {
+                // A blank key with indented text continues the line above.
                 Line::from(vec![
                     Span::styled(format!("   {:<16}", k), Style::default().fg(AMBER)),
-                    Span::styled(what, Style::default().fg(TEXT)),
+                    Span::styled(what.trim_start(), Style::default().fg(TEXT)),
                 ])
             }
         })
@@ -1787,6 +1874,24 @@ fn draw_help(f: &mut Frame, area: Rect, vim: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_lines_fit_the_help_window() {
+        // 74 wide: two border cells, three cells of indent, 16 of key.
+        for vim in [false, true] {
+            for (k, what) in help_lines(vim) {
+                assert!(k.chars().count() <= 16, "key too wide: {k}");
+                assert!(what.trim_start().chars().count() <= 74 - 2 - 3 - 16, "too long: {what}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_scrolls_only_when_taller_than_the_screen() {
+        let n = help_lines(false).len();
+        assert_eq!(help_max_scroll(false, n as u16 + 3), 0);
+        assert_eq!(help_max_scroll(false, 24), n - 21);
+    }
 
     /// The symbols a stacked bar draws, as one string.
     fn stacked_symbols(parts: &[f64], total: f64, width: usize) -> String {
@@ -1808,6 +1913,38 @@ mod tests {
         assert_eq!(stacked_symbols(&[7.0, 1.0, 1.0], 10.0, 10), "█████│█│█░");
         // A single part has no divider.
         assert_eq!(stacked_symbols(&[5.0], 10.0, 10), "█████░░░░░");
+        // Dividers fit: four parts of two cells; three parts give one each.
+        assert_eq!(stacked_symbols(&[2.0, 2.0, 2.0, 2.0], 10.0, 10), "█│█│█│██░░");
+    }
+
+    #[test]
+    fn dividers_never_make_a_bar_fuller() {
+        // Four 10% parts on 10 cells: one cell each, nothing to spare, so the
+        // dividers are left out and 40% stays four cells.
+        assert_eq!(stacked_symbols(&[1.0, 1.0, 1.0, 1.0], 10.0, 10), "████░░░░░░");
+        // keep_thin gives the 1% part a cell of its own; that cell counts,
+        // and the divider is paid for by the big part, not added on.
+        assert_eq!(stacked_symbols(&[5.0, 0.1], 10.0, 10), "████│█░░░░");
+    }
+
+    #[test]
+    fn equal_parts_share_the_divider_cost() {
+        // Four parts of four cells on 40: each divider comes from a
+        // different part, not all three from one colour.
+        let colours = [BLUE, MINT, AMBER, VIOLET];
+        let s = Stack {
+            parts: colours.iter().map(|c| (10.0, *c, "█")).collect(),
+            total: 100.0,
+            marker: None,
+            keep_thin: false,
+        };
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 1));
+        stacked_bar(&mut buf, 0, 0, &s, 40);
+        let cells: Vec<_> = (0..40u16).map(|x| buf[(x, 0)].clone()).collect();
+        let count = |c: Color| cells.iter().filter(|x| x.symbol() == "█" && x.fg == c).count();
+        assert_eq!(colours.map(count), [3, 3, 3, 4]);
+        assert_eq!(cells.iter().filter(|x| x.symbol() == "│").count(), 3);
+        assert_eq!(cells.iter().filter(|x| x.symbol() != TRACK_CH).count(), 16);
     }
 
     #[test]
@@ -1891,6 +2028,154 @@ mod tests {
         assert_eq!(guest_cols(&rows, 10), GuestCols { mark: 4, name: 6, cores: 0, mem: 0 });
         assert_eq!(cut("a-rather-long-name", 8), "a-rathe…");
         assert_eq!(cut("db", 8), "db");
+    }
+
+    #[test]
+    fn process_columns_give_way_in_order() {
+        // Full table: 71 cells of fixed columns, 9 gaps, 2 padding, 8 name.
+        assert_eq!(proc_layout(90), Some(([true; 10], 8)));
+        assert_eq!(proc_layout(100).map(|l| l.1), Some(18));
+        // 80 columns (78 inside the box): TIME, then THR, give way.
+        let (shown, flex) = proc_layout(78).unwrap();
+        assert_eq!(shown, [true, true, true, true, true, false, false, true, true, true]);
+        assert_eq!(flex, 12);
+        // Without TIME, THR and NI the table needs 70 cells; below that, none.
+        assert_eq!(proc_min_width(), 70);
+        assert_eq!(proc_layout(70).map(|l| l.0[4]), Some(false));
+        assert_eq!(proc_layout(69), None);
+    }
+
+    /// The process box drawn `width` columns wide: guests (beside the name or
+    /// at the right edge with `right`) or the flat list. Rows 1-4 as text.
+    fn render_procs(width: u16, guests: bool, right: bool) -> Vec<String> {
+        let app = App::new();
+        let proc_ = |name: &str, pid: i32, container: &str| Proc {
+            pid,
+            ppid: 0,
+            comm: name.into(),
+            args: String::new(),
+            kernel: false,
+            user: "root".into(),
+            container: Some(container.into()),
+            state: 'S',
+            nice: 0,
+            threads: 7,
+            rss: 3 << 30,
+            cpu_time_s: 1234.5,
+            start: 0,
+            cpu_pct: 12.3,
+            mem_pct: 23.4,
+        };
+        let row = |p: Proc, guest: bool, alloc: Option<(&str, &str)>| Row {
+            p: std::borrow::Cow::Owned(p),
+            prefix: String::new(),
+            children: usize::from(guest),
+            collapsed: false,
+            sub: None,
+            guest,
+            alloc: alloc.map(|(c, m)| (c.into(), m.into())),
+        };
+        let child = proc_("proxmox-backup", 4242, "CT 1050");
+        let rows = if guests {
+            vec![
+                row(proc_("pbs", -1, "CT 1050"), true, Some(("4 cores", "8.0G"))),
+                row(child, false, None),
+                row(proc_("vm-web", -1, "VM 1061"), true, Some(("22 cores", "16.0G"))),
+            ]
+        } else {
+            vec![row(child, false, None)]
+        };
+        let v = View {
+            app: &app,
+            smooth: false,
+            icons: false,
+            interval_ms: 1000,
+            paused: false,
+            rows: &rows,
+            selected: usize::MAX,
+            offset: 0,
+            sort: SortKey::Cpu,
+            desc: true,
+            tree: false,
+            guests,
+            guest_metrics_right: right,
+            // Per thread, so the figures do not depend on this machine.
+            per_core: true,
+            filter: "",
+            editing: false,
+            net: None,
+            net_scale: NetScale::Link,
+            zfs_io: ZfsIo::Disk,
+            popup: None,
+            status: None,
+            kernel_threads: true,
+            list_paused: false,
+            boxes: Boxes::ALL,
+            clock: None,
+            disks: vec![],
+        };
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 6)).unwrap();
+        term.draw(|f| {
+            draw_procs(f, f.area(), &v);
+        })
+        .unwrap();
+        let buf = term.backend().buffer().clone();
+        (1..5).map(|y| (0..width).map(|x| buf[(x, y)].symbol().to_string()).collect()).collect()
+    }
+
+    const LAYOUTS: [(bool, bool); 3] = [(false, false), (true, false), (true, true)];
+
+    #[test]
+    fn process_table_keeps_cpu_and_memory_at_80_columns() {
+        for (guests, right) in LAYOUTS {
+            let lines = render_procs(80, guests, right);
+            let head = &lines[0];
+            assert!(head.contains("CPU%") && head.contains(" MEM ") && head.contains("MEM%"), "{head}");
+            assert!(!head.contains("TIME") && !head.contains("THR") && head.contains("NI"), "{head}");
+            let rows = if guests { 4 } else { 2 };
+            for l in &lines[..rows] {
+                assert!(l.ends_with('│'), "border overwritten: {l}");
+            }
+            for l in &lines[1..rows] {
+                assert!(l.contains("12.3") && l.contains("3.00G") && l.contains("23.4"), "{l}");
+            }
+        }
+        // Shift+V still decides where the live figures go: beside the name,
+        // before NI; or at the right edge, after it.
+        let at = |h: &str, s: &str| h.find(s).unwrap();
+        let beside = &render_procs(80, true, false)[0];
+        assert!(at(beside, "CPU%") < at(beside, " NI"), "{beside}");
+        let right = &render_procs(80, true, true)[0];
+        assert!(at(right, " NI") < at(right, "CPU%"), "{right}");
+    }
+
+    #[test]
+    fn process_table_says_so_when_too_narrow() {
+        // 72 columns: the reduced table just fits.
+        for (guests, right) in LAYOUTS {
+            let lines = render_procs(72, guests, right);
+            assert!(lines[1].contains("23.4") && lines[1].ends_with('│'), "{}", lines[1]);
+            assert!(!lines[0].contains("NI"), "{}", lines[0]);
+        }
+        // 71 columns: a message instead of columns across the border.
+        for (guests, right) in LAYOUTS {
+            let lines = render_procs(71, guests, right);
+            assert!(lines[0].contains("widen to 72 columns"), "{}", lines[0]);
+            assert!(lines.iter().all(|l| l.ends_with('│')));
+        }
+    }
+
+    #[test]
+    fn process_table_is_unchanged_at_92_columns() {
+        let flat = render_procs(92, false, false);
+        assert_eq!(flat[0], "│      PID WHERE     USER       PROCESS   NI   THR      TIME         CPU%▼      MEM   MEM% │");
+        assert_eq!(flat[1], "│     4242 CT 1050   root       proxmox-   0     7  20:34.50 ▋░░░░    12.3    3.00G   23.4 │");
+        let beside = render_procs(92, true, false);
+        assert_eq!(beside[0], "│      PID WHERE     USER       PROCESS          CPU%▼      MEM   MEM%  NI   THR      TIME │");
+        assert_eq!(beside[1], "│          CT 1050              -  pbs   ▋░░░░    12.3    3.00G   23.4         7  20:34.50 │");
+        let right = render_procs(92, true, true);
+        assert_eq!(right[0], "│      PID WHERE     USER       PROCESS   NI   THR      TIME         CPU%▼      MEM   MEM% │");
+        assert_eq!(right[3], "│          VM 1061              -  vm-w…         7  20:34.50 ▋░░░░    12.3    3.00G   23.4 │");
     }
 
     #[test]
