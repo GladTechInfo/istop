@@ -283,8 +283,9 @@ pub struct Mem {
     pub total: u64,
     pub available: u64,
     pub free: u64,
-    /// Page cache, buffers and reclaimable slab: memory the kernel gives back
-    /// on demand.
+    /// Page cache, buffers and reclaimable slab, less shared memory (tmpfs,
+    /// shm): memory the kernel can give back on demand. Shared memory sits in
+    /// `Cached` but cannot be dropped, so it is counted as used instead.
     pub cache: u64,
     pub shmem: u64,
     pub dirty: u64,
@@ -349,6 +350,23 @@ impl Mem {
     pub fn used(&self) -> u64 {
         self.total.saturating_sub(self.available)
     }
+
+    /// Memory in use (total minus free) split into parts that do not overlap
+    /// and add up to it exactly: (used, cache, arc). `arc` is the ZFS ARC,
+    /// `cache` the page cache, and `used` everything else: programs, guests,
+    /// shared memory and the kernel's own memory.
+    ///
+    /// This is not `used()` with the cache put next to it: MemAvailable keeps
+    /// back part of the page cache and slab as not reclaimable, so `used()`
+    /// already holds some of `cache`, and drawing both would count it twice.
+    pub fn in_use_split(&self) -> (u64, u64, u64) {
+        let in_use = self.total.saturating_sub(self.free);
+        // Each part is capped by what is left, so a sample read while memory
+        // moves between the files can never add up to more than `in_use`.
+        let cache = self.cache.min(in_use);
+        let arc = self.arc.map_or(0, |a| a.size).min(in_use - cache);
+        (in_use - cache - arc, cache, arc)
+    }
     pub fn swap_used(&self) -> u64 {
         self.swap_total.saturating_sub(self.swap_free)
     }
@@ -368,7 +386,7 @@ pub fn read_mem() -> Mem {
         total: g("MemTotal"),
         available: g("MemAvailable"),
         free: g("MemFree"),
-        cache: g("Buffers") + g("Cached") + g("SReclaimable"),
+        cache: (g("Buffers") + g("Cached") + g("SReclaimable")).saturating_sub(g("Shmem")),
         shmem: g("Shmem"),
         dirty: g("Dirty"),
         swap_total: g("SwapTotal"),
@@ -703,6 +721,24 @@ pub fn hostname() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_use_split_adds_up_without_overlap() {
+        let arc = ArcStats { size: 180, max: 250, ..Default::default() };
+        // PVE01-like: big ARC, little cache. The parts fill total - free
+        // exactly, though used() (total - available) is smaller.
+        let m = Mem { total: 250, free: 50, available: 54, cache: 5, arc: Some(arc), ..Default::default() };
+        assert_eq!(m.in_use_split(), (15, 5, 180));
+        let (u, c, a) = m.in_use_split();
+        assert_eq!(u + c + a, m.total - m.free);
+        // No ZFS: two parts.
+        let m = Mem { total: 100, free: 20, cache: 30, ..Default::default() };
+        assert_eq!(m.in_use_split(), (50, 30, 0));
+        // Inconsistent sample (figures read at different moments): capped,
+        // never more than in use.
+        let m = Mem { total: 100, free: 90, cache: 8, arc: Some(arc), ..Default::default() };
+        assert_eq!(m.in_use_split(), (0, 8, 2));
+    }
 
     #[test]
     fn arcstats_parse_classes_and_counters() {

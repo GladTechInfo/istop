@@ -895,17 +895,18 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     let m = &a.mem;
     let ic = icons(v.icons);
     let pair = |used: u64, total: u64| vec![(format!("{} / {}", short_bytes(used), short_bytes(total)), TEXT)];
-    // USED is drawn in parts, used | cache | arc: everything but the ARC, the
-    // page cache, then (on a ZFS host) the clean ARC and the ARC's dirty data.
+    // USED is drawn in parts, used | cache | arc: everything else, the page
+    // cache, then (on a ZFS host) the clean ARC and the ARC's dirty data.
     // A host that looks full shows at once how much the caches will give back,
-    // and a big write shows its backlog. The cache's own figure is in the line
-    // above the bars.
-    let arc = m.arc.filter(|arc| arc.size <= m.used());
-    let (arc_size, dirty) = arc.map_or((0, 0), |arc| (arc.size, arc.dirty.min(arc.size)));
+    // and a big write shows its backlog. The parts split memory in use (total
+    // minus free) without overlap, so the bar ends where free memory starts;
+    // see `Mem::in_use_split`. The cache's own figure is in the line above.
+    let (rest, cache, arc_size) = m.in_use_split();
+    let dirty = m.arc.map_or(0, |arc| arc.dirty).min(arc_size);
     let stack = (m.total > 0).then(|| Stack {
         parts: vec![
-            ((m.used() - arc_size) as f64, USED_REST, "█"),
-            (m.cache as f64, TITLE, "█"),
+            (rest as f64, USED_REST, "█"),
+            (cache as f64, TITLE, "█"),
             ((arc_size - dirty) as f64, USED_ARC, "█"),
             (dirty as f64, DIRTY, "█"),
         ],

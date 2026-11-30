@@ -76,10 +76,11 @@ DISKS:
     flight.
 
 MEMORY:
-    USED is total minus MemAvailable. On a ZFS host the kernel counts the ARC
-    in USED though most of it can be reclaimed, so USED is drawn in three
-    parts: blue for everything but the ARC, violet for the clean ARC, and red
-    for ZFS dirty data (written, not yet on disk).
+    USED is total minus MemAvailable. The bar shows memory in use (total minus
+    free) in parts that do not overlap: blue for programs, guests, shared
+    memory and the kernel, cyan for the page cache, and on a ZFS host violet
+    for the clean ARC and red for ZFS dirty data (written, not yet on disk).
+    The kernel counts the ARC in USED though most of it can be reclaimed.
 ";
 
 const INTERVAL_STEPS: [u64; 7] = [100, 250, 500, 1000, 2000, 5000, 10_000];
