@@ -102,6 +102,10 @@ pub struct Disk {
     pub write_bps: Option<f64>,
     /// Share of the interval the device had I/O in flight.
     pub busy_pct: Option<f64>,
+    /// ZFS pools only: logical I/O through the pool's datasets and zvols
+    /// (ARC hits in, parity out), beside the physical figures above.
+    pub logical_read_bps: Option<f64>,
+    pub logical_write_bps: Option<f64>,
 }
 
 pub struct Net {
@@ -167,6 +171,7 @@ pub struct App {
 
     pub disks: Vec<Disk>,
     prev_io: HashMap<String, DiskIo>,
+    prev_objset: HashMap<String, sys::ObjsetIo>,
 
     rapl: Option<Rapl>,
     pub cpu_watts: Option<f64>,
@@ -229,6 +234,7 @@ impl App {
             prev_arc: None,
             disks: Vec::new(),
             prev_io: HashMap::new(),
+            prev_objset: HashMap::new(),
             cpu_limit_w: None,
             rapl: Rapl::discover(),
             cpu_watts: None,
@@ -258,6 +264,7 @@ impl App {
         self.prev_stat = None;
         self.prev_arc = None;
         self.prev_io.clear();
+        self.prev_objset.clear();
         self.last = None;
         self.procs.reset_rates();
         for n in self.nets.iter_mut() {
@@ -355,6 +362,20 @@ impl App {
         // Disks: the list is re-read every sample, since mounts come and go;
         // each mount keeps its damped bar across re-reads.
         let io = sys::read_diskstats();
+        // Logical ZFS I/O per pool: each objset's change since the last
+        // sample, for objsets present both times. A counter that fell (the
+        // dataset was mounted again) counts as no I/O for that interval.
+        let objset = if self.zfs.is_some() { sys::read_objset_io() } else { HashMap::new() };
+        let mut logical: HashMap<&str, (f64, f64)> = HashMap::new();
+        if let Some(dt) = dt {
+            for (key, cur) in &objset {
+                if let Some(prev) = self.prev_objset.get(key) {
+                    let e = logical.entry(cur.pool.as_str()).or_default();
+                    e.0 += cur.read_b.saturating_sub(prev.read_b) as f64 / dt;
+                    e.1 += cur.write_b.saturating_sub(prev.write_b) as f64 / dt;
+                }
+            }
+        }
         let mut disks = Vec::new();
         let mut old = std::mem::take(&mut self.disks);
         let mut mounts = sys::read_mounts();
@@ -381,10 +402,20 @@ impl App {
             if let (Some(b), Some(dt)) = (busy, dt) {
                 busy_hist.add(b, dt);
             }
-            disks.push(Disk { mount, busy_hist, read_bps: r, write_bps: w, busy_pct: busy });
+            let lg = (mount.fstype == "zpool").then(|| logical.get(mount.path.as_str()).copied()).flatten();
+            disks.push(Disk {
+                mount,
+                busy_hist,
+                read_bps: r,
+                write_bps: w,
+                busy_pct: busy,
+                logical_read_bps: lg.map(|l| l.0),
+                logical_write_bps: lg.map(|l| l.1),
+            });
         }
         self.disks = disks;
         self.prev_io = io;
+        self.prev_objset = objset;
 
         // Network.
         let mut seen = Vec::new();

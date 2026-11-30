@@ -688,6 +688,57 @@ pub fn read_diskstats() -> HashMap<String, DiskIo> {
     out
 }
 
+/// One dataset's (or zvol's) lifetime logical I/O, from its objset kstat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjsetIo {
+    pub pool: String,
+    pub read_b: u64,
+    pub write_b: u64,
+}
+
+/// Logical ZFS I/O, by objset kstat path (`<pool>/objset-0x…`): bytes read
+/// and written through each mounted dataset and each zvol, as btop counts
+/// pool I/O. Unlike the member disks' counters this includes reads the ARC
+/// answered and leaves out parity, mirror copies and ZFS's own metadata.
+///
+/// Kept per objset rather than summed per pool because a dataset's counters
+/// start again at zero when it is unmounted and mounted again: the caller
+/// subtracts objset by objset, so one remount cannot pull a pool's figure
+/// down or throw it up.
+pub fn read_objset_io() -> HashMap<String, ObjsetIo> {
+    let mut out = HashMap::new();
+    let Ok(pools) = fs::read_dir("/proc/spl/kstat/zfs") else { return out };
+    for pool in pools.flatten() {
+        let pool_name = pool.file_name().to_string_lossy().into_owned();
+        let Ok(files) = fs::read_dir(pool.path()) else { continue };
+        for f in files.flatten() {
+            let file = f.file_name().to_string_lossy().into_owned();
+            if !file.starts_with("objset-") {
+                continue;
+            }
+            if let Some((read_b, write_b)) = read(f.path()).as_deref().and_then(parse_objset) {
+                out.insert(format!("{}/{}", pool_name, file), ObjsetIo { pool: pool_name.clone(), read_b, write_b });
+            }
+        }
+    }
+    out
+}
+
+/// An objset kstat: a header line, a column header, then `name type data`
+/// rows. Only `nread` and `nwritten` (bytes) are wanted.
+pub fn parse_objset(s: &str) -> Option<(u64, u64)> {
+    let (mut r, mut w) = (None, None);
+    for line in s.lines() {
+        let v: Vec<&str> = line.split_whitespace().collect();
+        match v.as_slice() {
+            ["nread", _, n] => r = n.parse().ok(),
+            ["nwritten", _, n] => w = n.parse().ok(),
+            _ => {}
+        }
+    }
+    Some((r?, w?))
+}
+
 /// The container istop itself runs in, if any, as btop shows it: Podman and
 /// Docker mark their containers with a file; systemd-nspawn and LXC set
 /// `/run/systemd/container`.
@@ -754,6 +805,16 @@ mod tests {
         // never more than in use.
         let m = Mem { total: 100, free: 90, cache: 8, arc: Some(arc), ..Default::default() };
         assert_eq!(m.in_use_split(), (0, 8, 2));
+    }
+
+    #[test]
+    fn objset_kstat_gives_nread_and_nwritten() {
+        let s = "560 1 0x01 28 7872 1 2\nname                            type data\n\
+                 dataset_name                    7    tank/vm-100-disk-0\nwrites                          4    3\n\
+                 nwritten                        4    98304\nreads                           4    2\n\
+                 nread                           4    8192\nnunlinks                        4    0\n";
+        assert_eq!(parse_objset(s), Some((8192, 98304)));
+        assert_eq!(parse_objset("nread 4 1\n"), None);
     }
 
     #[test]

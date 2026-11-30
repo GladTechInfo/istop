@@ -60,7 +60,7 @@ questions that matter on one:
 | Which guest is this process? | The **WHERE** column names the Proxmox container (`CT 101`) or VM (`VM 105`), or `docker` / `podman`. |
 | Who owns this process inside an unprivileged container? | Users are looked up in that container's own user list, so they show by name rather than as a shifted number such as `100033`. |
 | Is memory really full on a ZFS host? | The ZFS ARC, which the kernel counts as *used* although most of it can be reclaimed, is set apart within USED, as is ZFS's dirty data (writes not yet on disk), and has its own section: what it holds, its hit rate and its misses. |
-| How full is the pool? | ZFS pools are shown once each, with space as `zfs list` counts it and I/O from the member disks. |
+| How full is the pool? | ZFS pools are shown once each, with space as `zfs list` counts it and I/O from the member disks, or (`z`) through the datasets as btop counts it. |
 | How much of the 10 Gbit/s port is in use? | The network graph's full height is the port's link speed by default. |
 
 istop also never writes its configuration file unless you press `W` (`Shift`+`W`), so trying a setting never
@@ -446,6 +446,7 @@ Press `?` or `F1` in istop for this list. Help closes on any key.
 | `-` (or `_`) | Sample slower | Steps the interval up the same ladder. In tree view, folds the selected branch instead. |
 | `1` `2` `3` `4` | Show or hide boxes | `1` CPU, `2` memory and disks, `3` network, `4` processes. At least one box always stays shown; the remaining boxes take the space. |
 | `d` | Disks menu | Choose which disks and pools are shown, and in what order. See [Disks menu](#disks-menu). |
+| `z` | ZFS pool I/O | Pool read and write rates from the member disks (physical) or through the datasets and zvols (logical, ARC hits included). See [Disks](#disks-7). |
 | `s` | Damping on or off | Damped bars (rise fast, fall slowly) or raw bars. |
 | `i` | Icons or ASCII | Nerd Font glyphs or plain ASCII letters. |
 | `W` (`Shift`+`W`) | Save settings | Writes the current settings to the configuration file. Nothing is saved otherwise. |
@@ -635,13 +636,23 @@ On ZFS hosts with the wide layout, the memory box ends with an ARC section:
 | Name | Mount point, or ZFS pool name. |
 | Type | Filesystem type, or `zpool`. |
 | Busy history | A small graph of how busy the device has been: the share of time it had I/O in flight. |
-| `r`, `w` | Read and write rates in bytes per second. |
+| `r`, `w` | Read and write rates in bytes per second. For a pool, the member disks' or the logical rates: see below. |
 | `%` | Busy now. |
 | Space | Used and total. For a pool, as `zfs list` counts it (parity excluded). |
 
 Only local filesystems are shown, one row per device, and at most six rows; the disks menu (`d`)
-chooses which. ZFS datasets are not listed individually: each pool appears once, with I/O added up
-over its member disks.
+chooses which. ZFS datasets are not listed individually: each pool appears once.
+
+A pool's `r` and `w` come in two kinds, and `z` (or `zfs_io`) switches between them:
+
+- **disk** (default): what the member disks did, added up. Parity, mirror copies and ZFS's own
+  metadata are in; reads the ARC answered are not, and writes arrive in bursts as ZFS flushes them.
+  This is what `zpool iostat` shows.
+- **logical**: what was asked of the pool's datasets and zvols (VM disks included), as btop shows it.
+  Reads the ARC answered are in, so reads can far exceed what the disks do; parity and mirror copies
+  are not. The box title then reads `zfs r/w logical`.
+
+Busy % and its history are always the member disks'.
 
 ### Network (8)
 
@@ -773,6 +784,7 @@ mkdir -p ~/.config/istop && istop --default-config > ~/.config/istop/istop.conf
 | `net_scale` | `link`, `auto`, `100M`, `1G`, `10G`, `25G`, `40G`, `100G` | `link` | Network graph full height. |
 | `disk_order` | mount points or pool names, comma-separated | empty | These first, in this order; any other follows. |
 | `disk_hidden` | mount points or pool names, comma-separated | empty | Never shown. |
+| `zfs_io` | `disk`, `logical` | `disk` | ZFS pool read and write rates: member disks, or through the datasets and zvols. |
 
 The file is written **only when you press `W` (`Shift`+`W`)**, so experimenting never changes it. A disk listed in
 neither `disk_order` nor `disk_hidden` appears after the ordered ones, so a new mount is never lost
@@ -825,8 +837,8 @@ mem_in_use_b      9132013568
 mem_available_b   12166926336
 zfs_arc_b         467973792
 zfs_arc_max_b     15624683520
-disk path=/ fs=btrfs used_b=44028092416 total_b=59591622656 read_bps=407800 write_bps=0 busy_pct=1
-disk path=tank fs=zpool used_b=6289717720 total_b=7966982144 read_bps=0 write_bps=0 busy_pct=0
+disk path=/ fs=btrfs used_b=44028092416 total_b=59591622656 read_bps=407800 write_bps=0 busy_pct=1 logical_read_bps=n/a logical_write_bps=n/a
+disk path=tank fs=zpool used_b=6289717720 total_b=7966982144 read_bps=0 write_bps=0 busy_pct=0 logical_read_bps=81920 logical_write_bps=0
 net iface=enp6s18 physical=true rx_bps=58510 tx_bps=1836288 rx_b=9364931574 tx_b=23734618097
 proc pid=3 ppid=1 where=host user=root comm=istop nice=0 threads=1 time_s=0.00 cpu=0.0% rss_b=770048 mem=0.0%
 ```
@@ -910,6 +922,7 @@ flowchart LR
 | Filesystems | `/proc/mounts` filtered to local types (ext2/3/4, XFS, Btrfs, ZFS, VFAT, exFAT, F2FS, NTFS, bcachefs, JFS, ReiserFS, NILFS2), space from `statvfs`. |
 | ZFS pools | `zfs list -Hp -d 0` every 10 s; members from `zpool list -vHP` every minute. |
 | Disk rates and busy | `/proc/diskstats`: sectors read and written, and milliseconds with I/O in flight. |
+| ZFS logical rates | `/proc/spl/kstat/zfs/<pool>/objset-*`: `nread` and `nwritten`, one file per mounted dataset and zvol, taken objset by objset so a remount cannot upset the sum. |
 | Network | `/proc/net/dev`; link speed from `/sys/class/net/<if>/speed`; an interface with a `device` link is a physical port. |
 | Processes | `/proc/<pid>/stat`, `cmdline`, `cgroup`, `io`, `exe`, `uid_map`, and the container's own `/etc/passwd` through `/proc/<pid>/root`. |
 | Battery | `/sys/class/power_supply`. |

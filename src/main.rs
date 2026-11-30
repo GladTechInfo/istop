@@ -306,7 +306,7 @@ fn snapshot(app: &mut app::App, cfg: &Config, filter: &str) {
     for d in &app.disks {
         let _ = writeln!(
             o,
-            "disk path={} fs={} used_b={} total_b={} read_bps={} write_bps={} busy_pct={}",
+            "disk path={} fs={} used_b={} total_b={} read_bps={} write_bps={} busy_pct={} logical_read_bps={} logical_write_bps={}",
             quote(&d.mount.path),
             d.mount.fstype,
             d.mount.used,
@@ -314,6 +314,8 @@ fn snapshot(app: &mut app::App, cfg: &Config, filter: &str) {
             num(d.read_bps),
             num(d.write_bps),
             num(d.busy_pct),
+            num(d.logical_read_bps),
+            num(d.logical_write_bps),
         );
     }
     for n in &app.nets {
@@ -622,6 +624,7 @@ fn run_tui(
                 editing: ui.mode == Mode::Filter,
                 net,
                 net_scale: ui.cfg.net_scale,
+                zfs_io: ui.cfg.zfs_io,
                 popup,
                 status: ui.status.as_ref().map(|(s, e, _)| (s.as_str(), *e)),
                 kernel_threads: ui.cfg.kernel_threads,
@@ -966,6 +969,20 @@ fn handle_key(
                 ui.say("no local filesystems", true);
             } else {
                 ui.mode = Mode::Disks(0);
+            }
+        }
+        KeyCode::Char('z') => {
+            if app.disks.iter().any(|d| d.mount.fstype == "zpool") {
+                ui.cfg.zfs_io = ui.cfg.zfs_io.toggle();
+                ui.say(
+                    match ui.cfg.zfs_io {
+                        config::ZfsIo::Disk => "zfs pool r/w: member disks (physical; busy % always is)",
+                        config::ZfsIo::Logical => "zfs pool r/w: logical, through datasets and zvols (ARC hits included)",
+                    },
+                    false,
+                );
+            } else {
+                ui.say("no ZFS pools", true);
             }
         }
         KeyCode::Char('s') => ui.cfg.smooth = !ui.cfg.smooth,

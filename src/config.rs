@@ -41,6 +41,43 @@ pub struct Config {
     pub disk_order: Vec<String>,
     /// Kept out of the disks box.
     pub disk_hidden: Vec<String>,
+    /// ZFS pool read/write figures: the member disks' physical I/O, or the
+    /// logical I/O through the datasets and zvols.
+    pub zfs_io: ZfsIo,
+}
+
+/// Which I/O a ZFS pool's row shows. Busy % is always the disks'.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZfsIo {
+    /// What the member disks did: parity and mirror copies in, ARC hits out.
+    Disk,
+    /// What was asked of the datasets and zvols, as btop shows it: ARC hits
+    /// in, parity and mirror copies out.
+    Logical,
+}
+
+impl ZfsIo {
+    fn parse(v: &str) -> Option<ZfsIo> {
+        match v {
+            "disk" => Some(ZfsIo::Disk),
+            "logical" => Some(ZfsIo::Logical),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ZfsIo::Disk => "disk",
+            ZfsIo::Logical => "logical",
+        }
+    }
+
+    pub fn toggle(self) -> ZfsIo {
+        match self {
+            ZfsIo::Disk => ZfsIo::Logical,
+            ZfsIo::Logical => ZfsIo::Disk,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +147,7 @@ impl Default for Config {
             net_scale: NetScale::Link,
             disk_order: Vec::new(),
             disk_hidden: Vec::new(),
+            zfs_io: ZfsIo::Disk,
         }
     }
 }
@@ -254,6 +292,7 @@ impl Config {
                     "net_scale" => c.net_scale = NetScale::parse(v)?,
                     "disk_order" => c.disk_order = parse_list(v),
                     "disk_hidden" => c.disk_hidden = parse_list(v),
+                    "zfs_io" => c.zfs_io = ZfsIo::parse(v).ok_or(format!("\"{}\" is not disk or logical", v))?,
                     _ => return Err(format!("unknown option \"{}\"", k)),
                 }
                 Ok(())
@@ -343,6 +382,10 @@ net_scale = {}
 disk_order = {}
 # Never shown.
 disk_hidden = {}
+# ZFS pool read/write (z): disk (what the member disks did: parity and mirror
+# copies in, ARC hits out) or logical (what the datasets and zvols were asked
+# for, as btop counts it: ARC hits in). Busy % is the disks' either way.
+zfs_io = {}
 ",
             self.update_ms,
             self.sort.name(),
@@ -365,6 +408,7 @@ disk_hidden = {}
             self.net_scale.render(),
             self.disk_order.join(", "),
             self.disk_hidden.join(", "),
+            self.zfs_io.name(),
         )
     }
 
@@ -442,6 +486,16 @@ mod tests {
         assert_eq!(Fixed(40_000).next(Some(10_000)), Auto);
         assert_eq!(Fixed(40_000).next(Some(100_000)), Link);
         assert_eq!(Auto.next(Some(10)), Link);
+    }
+
+    #[test]
+    fn zfs_io_parses_and_renders() {
+        assert_eq!(Config::parse("").0.zfs_io, ZfsIo::Disk);
+        let (c, errors) = Config::parse("zfs_io = logical");
+        assert!(errors.is_empty());
+        assert_eq!(c.zfs_io, ZfsIo::Logical);
+        assert_eq!(Config::parse(&c.render()).0.zfs_io, ZfsIo::Logical);
+        assert_eq!(Config::parse("zfs_io = arc").1.len(), 1);
     }
 
     #[test]

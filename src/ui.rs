@@ -5,7 +5,7 @@
 //! bar gets its own colour from the ramp — a stock gauge paints one flat colour.
 
 use crate::app::{parts_from_ends, App, Damped, Disk, Net};
-use crate::config::{self, Boxes, NetScale};
+use crate::config::{self, Boxes, NetScale, ZfsIo};
 use crate::procs::{self, Proc, Row, SortKey};
 use crate::sys::ArcStats;
 use crate::theme::*;
@@ -42,6 +42,8 @@ pub struct View<'a> {
     pub net: Option<usize>,
     /// The chosen network graph scale in Mbit/s, before the link-speed cap.
     pub net_scale: NetScale,
+    /// Which read/write figures the ZFS pool rows show.
+    pub zfs_io: ZfsIo,
     pub popup: Option<Popup<'a>>,
     pub status: Option<(&'a str, bool)>,
     pub kernel_threads: bool,
@@ -1099,6 +1101,10 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
     let ic = icons(v.icons);
     let mut title = title_span(ic.disk, "disks").to_vec();
     title.push(Span::styled(" · local filesystems · io busy % ", Style::default().fg(DIM)));
+    let logical = v.zfs_io == ZfsIo::Logical;
+    if logical && v.disks.iter().any(|d| d.mount.fstype == "zpool") {
+        title.push(Span::styled("· zfs r/w logical ", Style::default().fg(DIM)));
+    }
     let block = boxed(title);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -1114,6 +1120,13 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
         .iter()
         .map(|d| {
             let io = |b: Option<f64>| if b.unwrap_or(0.0) >= 1.0 { TEXT } else { DIM };
+            // A pool in logical mode shows its datasets' I/O; busy % stays
+            // the disks', as nothing logical has a busy time.
+            let (rd, wr) = if logical && d.mount.fstype == "zpool" {
+                (d.logical_read_bps, d.logical_write_bps)
+            } else {
+                (d.read_bps, d.write_bps)
+            };
             let busy = d.busy_pct.map(|b| (format!("{:>4.0}%", b), value_colour(b))).unwrap_or_else(|| dim("    -"));
             BarRow {
                 icon: ic.disk,
@@ -1126,9 +1139,9 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
                 shade: None,
                 value: vec![
                     dim("r "),
-                    (format!("{:>6}", fmt_io(d.read_bps)), io(d.read_bps)),
+                    (format!("{:>6}", fmt_io(rd)), io(rd)),
                     dim("  w "),
-                    (format!("{:>6}", fmt_io(d.write_bps)), io(d.write_bps)),
+                    (format!("{:>6}", fmt_io(wr)), io(wr)),
                     busy,
                     (format!("  {:>6} / {:<6}", short_bytes(d.mount.used), short_bytes(d.mount.total)), TEXT),
                 ],
@@ -1713,6 +1726,7 @@ pub fn help_lines(vim: bool) -> Vec<(&'static str, &'static str)> {
         ("+  -", "faster / slower refresh (in tree view: unfold / fold)"),
         ("1 2 3 4", "show or hide the cpu, memory, network, process box"),
         ("d", "disks menu: choose and order the disks shown"),
+        ("z", "ZFS pool r/w: member disks, or logical (ARC hits in)"),
         ("s", "damped or raw bars"),
         ("i", "Nerd Font icons or ASCII"),
         ("Shift+W", "save current settings to the config file"),
