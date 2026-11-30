@@ -899,8 +899,9 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
     // cache, then (on a ZFS host) the clean ARC and the ARC's dirty data.
     // A host that looks full shows at once how much the caches will give back,
     // and a big write shows its backlog. The parts split memory in use (total
-    // minus free) without overlap, so the bar ends where free memory starts;
-    // see `Mem::in_use_split`. The cache's own figure is in the line above.
+    // minus free) without overlap, so the bar ends where free memory starts,
+    // at the figure on the right; see `Mem::in_use_split`. The cache's own
+    // figure is in the line above.
     let (rest, cache, arc_size) = m.in_use_split();
     let dirty = m.arc.map_or(0, |arc| arc.dirty).min(arc_size);
     let stack = (m.total > 0).then(|| Stack {
@@ -923,7 +924,7 @@ fn mem_rows(v: &View, joined: bool) -> Vec<BarRow> {
         hist: None,
         stack,
         shade: None,
-        value: pair(m.used(), m.total),
+        value: pair(m.in_use(), m.total),
     }];
     if let Some(arc) = m.arc {
         if !joined {

@@ -317,7 +317,7 @@ impl App {
         self.mem = sys::read_mem();
         let m = &self.mem;
         let pct = |a: u64, b: u64| if b > 0 { (a as f64 / b as f64 * 100.0).clamp(0.0, 100.0) } else { 0.0 };
-        self.mem_bars[0].raw = pct(m.used(), m.total);
+        self.mem_bars[0].raw = pct(m.in_use(), m.total);
         self.mem_bars[1].raw = pct(m.cache, m.total);
         self.mem_bars[2].raw = m.arc.map(|a| pct(a.size, a.max)).unwrap_or(0.0);
         self.mem_bars[3].raw = pct(m.swap_used(), m.swap_total);

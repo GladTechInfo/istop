@@ -347,8 +347,15 @@ impl ArcStats {
 }
 
 impl Mem {
+    /// Total minus MemAvailable: what the kernel says it cannot hand out.
     pub fn used(&self) -> u64 {
         self.total.saturating_sub(self.available)
+    }
+
+    /// Total minus MemFree: everything in use, caches included. USED shows
+    /// this, so its figure and its bar (`in_use_split`) agree.
+    pub fn in_use(&self) -> u64 {
+        self.total.saturating_sub(self.free)
     }
 
     /// Memory in use (total minus free) split into parts that do not overlap
@@ -360,7 +367,7 @@ impl Mem {
     /// back part of the page cache and slab as not reclaimable, so `used()`
     /// already holds some of `cache`, and drawing both would count it twice.
     pub fn in_use_split(&self) -> (u64, u64, u64) {
-        let in_use = self.total.saturating_sub(self.free);
+        let in_use = self.in_use();
         // Each part is capped by what is left, so a sample read while memory
         // moves between the files can never add up to more than `in_use`.
         let cache = self.cache.min(in_use);

@@ -616,7 +616,7 @@ The box title names the CPU model and the number of hardware threads.
 | `free` | Memory not used for anything. Low `free` is normal; Linux uses spare memory as cache. |
 | `cache` | The page cache: `Cached` (file contents), `Buffers` and `SReclaimable`, less `Shmem` (shared memory and tmpfs live in `Cached` but cannot be dropped, so they count as used). Most of it is given back when programs need memory. The ZFS ARC is not part of it. |
 | `shared`, `dirty` | Shared memory (`tmpfs` and similar), and data waiting to be written to disk. |
-| **USED** | Total minus available. The bar shows memory in use (total minus free) in parts that do not overlap, in the order used \| cache \| arc: programs, guests, shared memory and the kernel (blue), the page cache (cyan), then on a ZFS host the clean ARC (violet) and ZFS dirty data not yet written (red). The figure on the right is USED alone; the bar ends a little past it, because the kernel counts a small part of the cache as not available. The kernel counts the ARC in USED although most of it can be given back when programs need memory. |
+| **USED** | Memory in use: total minus free, caches included. The bar shows the same amount in parts that do not overlap, in the order used \| cache \| arc: programs, guests, shared memory and the kernel (blue), the page cache (cyan), then on a ZFS host the clean ARC (violet) and ZFS dirty data not yet written (red). The figure on the right is where the bar ends; `available` in the line above says how much programs can still get. The kernel does not count the ARC as available although most of it can be given back when programs need memory. |
 | **SWAP** | Swap in use against swap total. |
 | **ZFS ARC** | On ZFS hosts: the ARC's size against its maximum (`c_max`), split into data on the most frequently used list (MFU, green), data on the most recently used list (MRU, blue), metadata (amber), dnodes (violet) and other (red: headers, dbufs, bonus buffers, and data on neither list — dirty data not yet written and blocks read once and not kept). Data read once sits in MRU; data read again moves to MFU. An amber `│` on the track marks the size the ARC is aiming for (`c`); it is drawn only on the empty track, so it is hidden while the ARC is at or above its target. |
 
@@ -821,6 +821,7 @@ freq_mhz          2199
 uptime_s          14288
 mem_total_b       16698425344
 mem_used_b        4531499008
+mem_in_use_b      9132013568
 mem_available_b   12166926336
 zfs_arc_b         467973792
 zfs_arc_max_b     15624683520
@@ -904,7 +905,7 @@ flowchart LR
 | Temperature | `/sys/class/hwmon`: Intel `coretemp` (`Package id N`), AMD `k10temp` (`Tctl`/`Tdie`) or `zenpower`, or the `cpu_thermal`/`soc_thermal` zone. The limit is the sensor's `crit` (or `max`) value, else 100 °C for coretemp and 95 °C otherwise. |
 | Power and limit | RAPL package energy counters and `constraint_0_power_limit_uw` in `/sys/class/powercap`. Root only. |
 | Load, uptime | `/proc/loadavg`, `/proc/uptime`. |
-| Memory | `/proc/meminfo`; USED is `MemTotal − MemAvailable`. |
+| Memory | `/proc/meminfo`; USED is `MemTotal − MemFree`, its cache part `Buffers + Cached + SReclaimable − Shmem`. |
 | ZFS ARC | `/proc/spl/kstat/zfs/arcstats`: `size`, `c`, `c_min`, `c_max`; `data_size`, `metadata_size`, `dnode_size`, and as other `hdr_size`, `dbuf_size`, `bonus_size`, `l2_hdr_size`, `abd_chunk_waste_size` (or `other_size` before OpenZFS 2.0); `mfu_data`, `mru_data` (the rest of `data_size` counts as other); `hits` and `misses` for the hit rate; `compressed_size` and `uncompressed_size` for the ratio. |
 | Filesystems | `/proc/mounts` filtered to local types (ext2/3/4, XFS, Btrfs, ZFS, VFAT, exFAT, F2FS, NTFS, bcachefs, JFS, ReiserFS, NILFS2), space from `statvfs`. |
 | ZFS pools | `zfs list -Hp -d 0` every 10 s; members from `zpool list -vHP` every minute. |

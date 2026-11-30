@@ -76,11 +76,13 @@ DISKS:
     flight.
 
 MEMORY:
-    USED is total minus MemAvailable. The bar shows memory in use (total minus
-    free) in parts that do not overlap: blue for programs, guests, shared
-    memory and the kernel, cyan for the page cache, and on a ZFS host violet
-    for the clean ARC and red for ZFS dirty data (written, not yet on disk).
-    The kernel counts the ARC in USED though most of it can be reclaimed.
+    USED is memory in use: total minus free, caches included. Its bar shows
+    the same amount in parts that do not overlap: blue for programs, guests,
+    shared memory and the kernel, cyan for the page cache, and on a ZFS host
+    violet for the clean ARC and red for ZFS dirty data (written, not yet on
+    disk).
+    The kernel does not count the ARC as available, though most of it can
+    be reclaimed.
 ";
 
 const INTERVAL_STEPS: [u64; 7] = [100, 250, 500, 1000, 2000, 5000, 10_000];
@@ -291,6 +293,7 @@ fn snapshot(app: &mut app::App, cfg: &Config, filter: &str) {
     let m = &app.mem;
     let _ = writeln!(o, "mem_total_b       {}", m.total);
     let _ = writeln!(o, "mem_used_b        {}", m.used());
+    let _ = writeln!(o, "mem_in_use_b      {}", m.in_use());
     let _ = writeln!(o, "mem_available_b   {}", m.available);
     let _ = writeln!(o, "mem_cache_b       {}", m.cache);
     let _ = writeln!(o, "swap_total_b      {}", m.swap_total);
