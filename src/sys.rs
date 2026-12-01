@@ -864,12 +864,9 @@ pub fn read_netdev() -> Vec<(String, u64, u64)> {
 /// through these, firewall or not (the firewall's `fwbr`/`fwpr`/`fwln`
 /// interfaces sit beyond them).
 pub fn guest_iface(iface: &str) -> Option<String> {
-    let (kind, rest) = if let Some(r) = iface.strip_prefix("tap") {
-        ("VM", r)
-    } else if let Some(r) = iface.strip_prefix("veth") {
-        ("CT", r)
-    } else {
-        return None;
+    let (kind, rest) = match iface.strip_prefix("tap") {
+        Some(r) => ("VM", r),
+        None => ("CT", iface.strip_prefix("veth")?),
     };
     let (id, n) = rest.split_once('i')?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
