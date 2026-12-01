@@ -1,6 +1,6 @@
 pkgbase = istop
 	pkgdesc = Terminal system monitor: CPU, memory, disks, ZFS pools, network and processes, with per-container attribution
-	pkgver = 0.6.3
+	pkgver = 0.6.4
 	pkgrel = 1
 	url = https://github.com/GladTechInfo/istop
 	arch = x86_64
@@ -9,7 +9,7 @@ pkgbase = istop
 	depends = libgcc
 	depends = glibc
 	options = !debug
-	source = istop-0.6.3.tar.gz::https://github.com/GladTechInfo/istop/archive/refs/tags/v0.6.3.tar.gz
-	sha256sums = daa3d15356d5309a2327e75e8e4aeccce8a755084af105f1cf3d0119247e163f
+	source = istop-0.6.4.tar.gz::https://github.com/GladTechInfo/istop/archive/refs/tags/v0.6.4.tar.gz
+	sha256sums = ff20ea4973d8be0f6978e4486fa2ed1cc6b032c77c135cb29c674428182dfbe4
 
 pkgname = istop
