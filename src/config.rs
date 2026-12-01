@@ -41,8 +41,8 @@ pub struct Config {
     pub disk_order: Vec<String>,
     /// Kept out of the disks box.
     pub disk_hidden: Vec<String>,
-    /// ZFS pool read/write figures: the member disks' physical I/O, or the
-    /// logical I/O through the datasets and zvols.
+    /// ZFS pool read/write figures: the member disks' physical I/O alone, or
+    /// that and the I/O through the ARC side by side.
     pub zfs_io: ZfsIo,
 }
 
@@ -51,16 +51,18 @@ pub struct Config {
 pub enum ZfsIo {
     /// What the member disks did: parity and mirror copies in, ARC hits out.
     Disk,
-    /// What was asked of the datasets and zvols, as btop shows it: ARC hits
-    /// in, parity and mirror copies out.
-    Logical,
+    /// The disks' figures and, beside them, the ARC's: reads through the
+    /// datasets and zvols (ARC hits in) and everything written into the
+    /// pool (`zfs receive` included; parity and mirror copies out).
+    Both,
 }
 
 impl ZfsIo {
     fn parse(v: &str) -> Option<ZfsIo> {
         match v {
             "disk" => Some(ZfsIo::Disk),
-            "logical" => Some(ZfsIo::Logical),
+            // "logical" was 0.6's name for the second mode; old files keep working.
+            "both" | "logical" => Some(ZfsIo::Both),
             _ => None,
         }
     }
@@ -68,14 +70,14 @@ impl ZfsIo {
     pub fn name(self) -> &'static str {
         match self {
             ZfsIo::Disk => "disk",
-            ZfsIo::Logical => "logical",
+            ZfsIo::Both => "both",
         }
     }
 
     pub fn toggle(self) -> ZfsIo {
         match self {
-            ZfsIo::Disk => ZfsIo::Logical,
-            ZfsIo::Logical => ZfsIo::Disk,
+            ZfsIo::Disk => ZfsIo::Both,
+            ZfsIo::Both => ZfsIo::Disk,
         }
     }
 }
@@ -292,7 +294,7 @@ impl Config {
                     "net_scale" => c.net_scale = NetScale::parse(v)?,
                     "disk_order" => c.disk_order = parse_list(v),
                     "disk_hidden" => c.disk_hidden = parse_list(v),
-                    "zfs_io" => c.zfs_io = ZfsIo::parse(v).ok_or(format!("\"{}\" is not disk or logical", v))?,
+                    "zfs_io" => c.zfs_io = ZfsIo::parse(v).ok_or(format!("\"{}\" is not disk or both", v))?,
                     _ => return Err(format!("unknown option \"{}\"", k)),
                 }
                 Ok(())
@@ -383,8 +385,9 @@ disk_order = {}
 # Never shown.
 disk_hidden = {}
 # ZFS pool read/write (z): disk (what the member disks did: parity and mirror
-# copies in, ARC hits out) or logical (what the datasets and zvols were asked
-# for, as btop counts it: ARC hits in). Busy % is the disks' either way.
+# copies in, ARC hits out) or both (that, then in violet the I/O through the
+# ARC: reads with ARC hits in, every write into the pool including zfs
+# receive). Busy % is the disks' either way.
 zfs_io = {}
 ",
             self.update_ms,
@@ -491,10 +494,11 @@ mod tests {
     #[test]
     fn zfs_io_parses_and_renders() {
         assert_eq!(Config::parse("").0.zfs_io, ZfsIo::Disk);
-        let (c, errors) = Config::parse("zfs_io = logical");
+        assert_eq!(Config::parse("zfs_io = logical").0.zfs_io, ZfsIo::Both);
+        let (c, errors) = Config::parse("zfs_io = both");
         assert!(errors.is_empty());
-        assert_eq!(c.zfs_io, ZfsIo::Logical);
-        assert_eq!(Config::parse(&c.render()).0.zfs_io, ZfsIo::Logical);
+        assert_eq!(c.zfs_io, ZfsIo::Both);
+        assert_eq!(Config::parse(&c.render()).0.zfs_io, ZfsIo::Both);
         assert_eq!(Config::parse("zfs_io = arc").1.len(), 1);
     }
 

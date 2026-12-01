@@ -700,6 +700,8 @@ pub struct ObjsetIo {
 /// and written through each mounted dataset and each zvol, as btop counts
 /// pool I/O. Unlike the member disks' counters this includes reads the ARC
 /// answered and leaves out parity, mirror copies and ZFS's own metadata.
+/// `zfs receive` writes below the datasets and is not counted here: see
+/// `read_receives`.
 ///
 /// Kept per objset rather than summed per pool because a dataset's counters
 /// start again at zero when it is unmounted and mounted again: the caller
@@ -737,6 +739,94 @@ pub fn parse_objset(s: &str) -> Option<(u64, u64)> {
         }
     }
     Some((r?, w?))
+}
+
+/// Which way a replication stream runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// `zfs send`: reads the pool, writes the stream out.
+    Send,
+    /// `zfs receive`: reads the stream in, writes the pool.
+    Receive,
+}
+
+/// One running `zfs send` or `zfs receive`: the pool it reads or writes,
+/// and the stream bytes it has put out or taken in so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZfsStream {
+    pub pool: String,
+    pub dir: Direction,
+    pub stream_b: u64,
+}
+
+/// Every running `zfs send` and `zfs receive`, by PID. Both work below the
+/// datasets, so the objset counters never see them: a send's stream is what
+/// it read from the pool (through the ARC), a receive's is what it wrote
+/// into it. Reading another user's `/proc/<pid>/io` needs root, as sending
+/// and receiving do anyway.
+pub fn read_zfs_streams() -> HashMap<i32, ZfsStream> {
+    let mut out = HashMap::new();
+    let Ok(dir) = fs::read_dir("/proc") else { return out };
+    for e in dir.flatten() {
+        // Only numeric names are processes.
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+        if read(format!("/proc/{}/comm", pid)).as_deref().map(str::trim) != Some("zfs") {
+            continue;
+        }
+        let raw = fs::read(format!("/proc/{}/cmdline", pid)).unwrap_or_default();
+        let args: Vec<String> =
+            raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        let Some((dir, pool)) = stream_pool(&args) else { continue };
+        // A send's stream goes out (written bytes), a receive's comes in.
+        let key = match dir {
+            Direction::Send => "wchar:",
+            Direction::Receive => "rchar:",
+        };
+        if let Some(stream_b) = read(format!("/proc/{}/io", pid)).as_deref().and_then(|s| parse_io_field(s, key)) {
+            out.insert(pid, ZfsStream { pool, dir, stream_b });
+        }
+    }
+    out
+}
+
+/// Whether a zfs command line is a send or a receive, and the pool it works
+/// on; `None` for any other zfs command, a dry run (`-n`) or a resumed send
+/// (`-t`, whose token does not name the pool in plain text).
+///
+/// The dataset is the last argument that is not an option. Options that
+/// take a value have it skipped: `-o`/`-x` for receive, `-i`/`-I`/`-X` and
+/// `--redact` for send (a send's `-i` names the base snapshot, not the one
+/// sent, though both are in the same pool).
+pub fn stream_pool(args: &[String]) -> Option<(Direction, String)> {
+    let verb = args.iter().position(|a| a == "send" || a == "receive" || a == "recv")?;
+    let dir = if args[verb] == "send" { Direction::Send } else { Direction::Receive };
+    let takes_value: &[&str] = match dir {
+        Direction::Send => &["-i", "-I", "-X", "--exclude", "--redact"],
+        Direction::Receive => &["-o", "-x"],
+    };
+    let mut target = None;
+    let mut rest = args[verb + 1..].iter();
+    while let Some(a) = rest.next() {
+        if a == "-n" || a == "-t" || (dir == Direction::Send && a.starts_with('-') && !a.starts_with("--") && a.contains('n')) {
+            return None;
+        }
+        if takes_value.contains(&a.as_str()) {
+            rest.next();
+        } else if !a.starts_with('-') {
+            target = Some(a);
+        }
+    }
+    // The pool is the dataset name up to the first `/` (or `@`, for a
+    // snapshot of the pool's top dataset).
+    let pool = target?.split(['/', '@']).next().filter(|p| !p.is_empty())?;
+    Some((dir, pool.to_string()))
+}
+
+/// One counter from `/proc/<pid>/io`: `rchar:` or `wchar:` count every byte
+/// read or written, pipes included (`read_bytes`/`write_bytes` count only
+/// what reached a disk).
+pub fn parse_io_field(s: &str, key: &str) -> Option<u64> {
+    s.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.trim().parse().ok())
 }
 
 /// The container istop itself runs in, if any, as btop shows it: Podman and
@@ -815,6 +905,31 @@ mod tests {
                  nread                           4    8192\nnunlinks                        4    0\n";
         assert_eq!(parse_objset(s), Some((8192, 98304)));
         assert_eq!(parse_objset("nread 4 1\n"), None);
+    }
+
+    #[test]
+    fn stream_command_lines() {
+        let v = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let recv = |p: &str| Some((Direction::Receive, p.to_string()));
+        let send = |p: &str| Some((Direction::Send, p.to_string()));
+        assert_eq!(stream_pool(&v("/usr/sbin/zfs receive -s tank/Rsync/data")), recv("tank"));
+        assert_eq!(stream_pool(&v("zfs recv -u -o readonly=on -x mountpoint backup/x")), recv("backup"));
+        assert_eq!(stream_pool(&v("zfs receive -F tank@snap")), recv("tank"));
+        assert_eq!(stream_pool(&v("zfs receive -A tank/x")), recv("tank"));
+        assert_eq!(stream_pool(&v("zfs send -L -c -e -I fast/x@a fast/x@b")), send("fast"));
+        assert_eq!(stream_pool(&v("zfs send -R fast/x@s")), send("fast"));
+        assert_eq!(stream_pool(&v("zfs send -n -P fast/x@s")), None);
+        assert_eq!(stream_pool(&v("zfs send -nvP fast/x@s")), None);
+        assert_eq!(stream_pool(&v("zfs send -t 1-abc-def")), None);
+        assert_eq!(stream_pool(&v("zfs list -H")), None);
+    }
+
+    #[test]
+    fn io_counters() {
+        let s = "rchar: 53412345678\nwchar: 12\nsyscr: 3\nsyscw: 1\nread_bytes: 4096\nwrite_bytes: 0\n";
+        assert_eq!(parse_io_field(s, "rchar:"), Some(53412345678));
+        assert_eq!(parse_io_field(s, "wchar:"), Some(12));
+        assert_eq!(parse_io_field("syscr: 1\n", "rchar:"), None);
     }
 
     #[test]

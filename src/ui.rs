@@ -1103,9 +1103,12 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
     let ic = icons(v.icons);
     let mut title = title_span(ic.disk, "disks").to_vec();
     title.push(Span::styled(" · local filesystems · io busy % ", Style::default().fg(DIM)));
-    let logical = v.zfs_io == ZfsIo::Logical;
-    if logical && v.disks.iter().any(|d| d.mount.fstype == "zpool") {
-        title.push(Span::styled("· zfs r/w logical ", Style::default().fg(DIM)));
+    // Both mode, with a pool on show: pool rows add the ARC's figures in
+    // violet after the disks', and every row keeps their columns aligned.
+    let both = v.zfs_io == ZfsIo::Both && v.disks.iter().any(|d| d.mount.fstype == "zpool");
+    if both {
+        title.push(Span::styled("· zfs r/w disk ", Style::default().fg(DIM)));
+        title.push(Span::styled("arc ", Style::default().fg(VIOLET)));
     }
     let block = boxed(title);
     let inner = block.inner(area);
@@ -1122,14 +1125,29 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
         .iter()
         .map(|d| {
             let io = |b: Option<f64>| if b.unwrap_or(0.0) >= 1.0 { TEXT } else { DIM };
-            // A pool in logical mode shows its datasets' I/O; busy % stays
-            // the disks', as nothing logical has a busy time.
-            let (rd, wr) = if logical && d.mount.fstype == "zpool" {
-                (d.logical_read_bps, d.logical_write_bps)
-            } else {
-                (d.read_bps, d.write_bps)
+            let arc = |b: Option<f64>| if b.unwrap_or(0.0) >= 1.0 { VIOLET } else { DIM };
+            let (rd, wr) = (d.read_bps, d.write_bps);
+            // The ARC's figure after the disks' one; blank on a row that is
+            // not a pool, so the columns still line up.
+            let arc_cell = |b: Option<f64>| -> (String, Color) {
+                if d.mount.fstype == "zpool" {
+                    (format!(" {:>6}", fmt_io(b)), arc(b))
+                } else {
+                    (" ".repeat(7), DIM)
+                }
             };
             let busy = d.busy_pct.map(|b| (format!("{:>4.0}%", b), value_colour(b))).unwrap_or_else(|| dim("    -"));
+            let mut value = vec![dim("r "), (format!("{:>6}", fmt_io(rd)), io(rd))];
+            if both {
+                value.push(arc_cell(d.logical_read_bps));
+            }
+            value.push(dim("  w "));
+            value.push((format!("{:>6}", fmt_io(wr)), io(wr)));
+            if both {
+                value.push(arc_cell(d.logical_write_bps));
+            }
+            value.push(busy);
+            value.push((format!("  {:>6} / {:<6}", short_bytes(d.mount.used), short_bytes(d.mount.total)), TEXT));
             BarRow {
                 icon: ic.disk,
                 icon_colour: BLUE,
@@ -1139,18 +1157,13 @@ fn draw_disks(f: &mut Frame, area: Rect, v: &View) {
                 hist: Some(d.busy_hist.ring.iter().copied().collect()),
                 stack: None,
                 shade: None,
-                value: vec![
-                    dim("r "),
-                    (format!("{:>6}", fmt_io(rd)), io(rd)),
-                    dim("  w "),
-                    (format!("{:>6}", fmt_io(wr)), io(wr)),
-                    busy,
-                    (format!("  {:>6} / {:<6}", short_bytes(d.mount.used), short_bytes(d.mount.total)), TEXT),
-                ],
+                value,
             }
         })
         .collect();
-    render_bar_rows(f.buffer_mut(), inner, &rows, &Cols { class: class_w, name: 7, value: 41 });
+    // Two ARC cells of 7 columns each in both mode.
+    let value_w = if both { 41 + 14 } else { 41 };
+    render_bar_rows(f.buffer_mut(), inner, &rows, &Cols { class: class_w, name: 7, value: value_w });
 }
 
 // ─────────────────────────── network ───────────────────────────
@@ -1785,7 +1798,7 @@ pub fn help_lines(vim: bool) -> Vec<(&'static str, &'static str)> {
         ("+ =   - _", "faster / slower refresh (tree view: unfold / fold)"),
         ("1 2 3 4", "show or hide the cpu, memory, network, process box"),
         ("d", "disks menu: choose and order the disks shown"),
-        ("z", "ZFS pool r/w: member disks or logical (ARC hits in)"),
+        ("z", "ZFS pool r/w: disks, or disks and ARC (violet)"),
         ("s", "damped or raw bars"),
         ("i", "Nerd Font icons or ASCII"),
         ("Shift+W", "save current settings to the config file"),

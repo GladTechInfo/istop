@@ -446,7 +446,7 @@ Press `?` or `F1` in istop for this list. Help closes on any key.
 | `-` (or `_`) | Sample slower | Steps the interval up the same ladder. In tree view, folds the selected branch instead. |
 | `1` `2` `3` `4` | Show or hide boxes | `1` CPU, `2` memory and disks, `3` network, `4` processes. At least one box always stays shown; the remaining boxes take the space. |
 | `d` | Disks menu | Choose which disks and pools are shown, and in what order. See [Disks menu](#disks-menu). |
-| `z` | ZFS pool I/O | Pool read and write rates from the member disks (physical) or through the datasets and zvols (logical, ARC hits included). See [Disks](#disks-7). |
+| `z` | ZFS pool I/O | Pool read and write rates from the member disks (physical) alone, or with the I/O through the ARC beside them in violet. See [Disks](#disks-7). |
 | `s` | Damping on or off | Damped bars (rise fast, fall slowly) or raw bars. |
 | `i` | Icons or ASCII | Nerd Font glyphs or plain ASCII letters. |
 | `W` (`Shift`+`W`) | Save settings | Writes the current settings to the configuration file. Nothing is saved otherwise. |
@@ -636,21 +636,25 @@ On ZFS hosts with the wide layout, the memory box ends with an ARC section:
 | Name | Mount point, or ZFS pool name. |
 | Type | Filesystem type, or `zpool`. |
 | Busy history | A small graph of how busy the device has been: the share of time it had I/O in flight. |
-| `r`, `w` | Read and write rates in bytes per second. For a pool, the member disks' or the logical rates: see below. |
+| `r`, `w` | Read and write rates in bytes per second. For a pool, the member disks' rates, optionally followed by the ARC's: see below. |
 | `%` | Busy now. |
 | Space | Used and total. For a pool, as `zfs list` counts it (parity excluded). |
 
 Only local filesystems are shown, one row per device, and at most six rows; the disks menu (`d`)
 chooses which. ZFS datasets are not listed individually: each pool appears once.
 
-A pool's `r` and `w` come in two kinds, and `z` (or `zfs_io`) switches between them:
+A pool's `r` and `w` come in two kinds; `z` (or `zfs_io`) shows the first alone or both:
 
 - **disk** (default): what the member disks did, added up. Parity, mirror copies and ZFS's own
   metadata are in; reads the ARC answered are not, and writes arrive in bursts as ZFS flushes them.
   This is what `zpool iostat` shows.
-- **logical**: what was asked of the pool's datasets and zvols (VM disks included), as btop shows it.
-  Reads the ARC answered are in, so reads can far exceed what the disks do; parity and mirror copies
-  are not. The box title then reads `zfs r/w logical`.
+- **both**: the disk figures, each followed in violet by the I/O through the ARC. Reads are what was
+  asked of the pool's datasets and zvols (VM disks included), as btop counts them, plus the stream
+  each running `zfs send` puts out: reads the ARC answered are in, so they can far exceed what the
+  disks do. Writes are everything written into the
+  pool before parity and mirror copies: file and zvol writes, plus the stream each running
+  `zfs receive` takes in (a receive writes below the datasets, so their own counters never see it).
+  The box title then reads `zfs r/w disk arc`.
 
 Busy % and its history are always the member disks'.
 
@@ -788,7 +792,7 @@ mkdir -p ~/.config/istop && istop --default-config > ~/.config/istop/istop.conf
 | `net_scale` | `link`, `auto`, `100M`, `1G`, `10G`, `25G`, `40G`, `100G` | `link` | Network graph full height. |
 | `disk_order` | mount points or pool names, comma-separated | empty | These first, in this order; any other follows. |
 | `disk_hidden` | mount points or pool names, comma-separated | empty | Never shown. |
-| `zfs_io` | `disk`, `logical` | `disk` | ZFS pool read and write rates: member disks, or through the datasets and zvols. |
+| `zfs_io` | `disk`, `both` | `disk` | ZFS pool read and write rates: member disks alone, or with the I/O through the ARC. `logical` (0.6.0–0.6.1) is read as `both`. |
 
 The file is written **only when you press `W` (`Shift`+`W`)**, so experimenting never changes it. A disk listed in
 neither `disk_order` nor `disk_hidden` appears after the ordered ones, so a new mount is never lost
@@ -926,7 +930,7 @@ flowchart LR
 | Filesystems | `/proc/mounts` filtered to local types (ext2/3/4, XFS, Btrfs, ZFS, VFAT, exFAT, F2FS, NTFS, bcachefs, JFS, ReiserFS, NILFS2), space from `statvfs`. |
 | ZFS pools | `zfs list -Hp -d 0` every 10 s; members from `zpool list -vHP` every minute. |
 | Disk rates and busy | `/proc/diskstats`: sectors read and written, and milliseconds with I/O in flight. |
-| ZFS logical rates | `/proc/spl/kstat/zfs/<pool>/objset-*`: `nread` and `nwritten`, one file per mounted dataset and zvol, taken objset by objset so a remount cannot upset the sum. |
+| ZFS ARC rates | Reads: `/proc/spl/kstat/zfs/<pool>/objset-*` `nread`, one file per mounted dataset and zvol, taken objset by objset so a remount cannot upset the sum. Writes: the same files' `nwritten`. Plus, from `/proc/<pid>/io` of each running `zfs send` and `zfs receive`, `wchar` as reads and `rchar` as writes, credited to the pool its dataset is in (needs root). A compressed or raw send's stream (`-c`, `-w`) counts as sent, smaller than the data; a resumed send (`-t`) is not counted. |
 | Network | `/proc/net/dev`; link speed from `/sys/class/net/<if>/speed`; an interface with a `device` link is a physical port. |
 | Processes | `/proc/<pid>/stat`, `cmdline`, `cgroup`, `io`, `exe`, `uid_map`, and the container's own `/etc/passwd` through `/proc/<pid>/root`. |
 | Battery | `/sys/class/power_supply`. |

@@ -110,8 +110,9 @@ pub struct Disk {
     pub write_bps: Option<f64>,
     /// Share of the interval the device had I/O in flight.
     pub busy_pct: Option<f64>,
-    /// ZFS pools only: logical I/O through the pool's datasets and zvols
-    /// (ARC hits in, parity out), beside the physical figures above.
+    /// ZFS pools only, beside the physical figures above: reads through the
+    /// pool's datasets and zvols (ARC hits in), and writes into the ARC
+    /// from any source (`zfs receive` included; parity out).
     pub logical_read_bps: Option<f64>,
     pub logical_write_bps: Option<f64>,
 }
@@ -180,6 +181,8 @@ pub struct App {
     pub disks: Vec<Disk>,
     prev_io: HashMap<String, DiskIo>,
     prev_objset: HashMap<String, sys::ObjsetIo>,
+    /// Running `zfs send` and `zfs receive` processes at the last sample, by PID.
+    prev_streams: HashMap<i32, sys::ZfsStream>,
 
     rapl: Option<Rapl>,
     pub cpu_watts: Option<f64>,
@@ -243,6 +246,7 @@ impl App {
             disks: Vec::new(),
             prev_io: HashMap::new(),
             prev_objset: HashMap::new(),
+            prev_streams: HashMap::new(),
             cpu_limit_w: None,
             rapl: Rapl::discover(),
             cpu_watts: None,
@@ -273,6 +277,7 @@ impl App {
         self.prev_arc = None;
         self.prev_io.clear();
         self.prev_objset.clear();
+        self.prev_streams.clear();
         self.last = None;
         self.procs.reset_rates();
         for n in self.nets.iter_mut() {
@@ -374,16 +379,34 @@ impl App {
         // sample, for objsets present both times. A counter that fell (the
         // dataset was mounted again) counts as no I/O for that interval.
         let objset = if self.zfs.is_some() { sys::read_objset_io() } else { HashMap::new() };
-        let mut logical: HashMap<&str, (f64, f64)> = HashMap::new();
+        // (read, write) bytes per second, by pool name.
+        let mut logical: HashMap<String, (f64, f64)> = HashMap::new();
         if let Some(dt) = dt {
             for (key, cur) in &objset {
                 if let Some(prev) = self.prev_objset.get(key) {
-                    let e = logical.entry(cur.pool.as_str()).or_default();
+                    let e = logical.entry(cur.pool.clone()).or_default();
                     e.0 += cur.read_b.saturating_sub(prev.read_b) as f64 / dt;
                     e.1 += cur.write_b.saturating_sub(prev.write_b) as f64 / dt;
                 }
             }
         }
+        // `zfs send` and `zfs receive` work below the datasets, so the
+        // objsets miss them: add each one's stream bytes since the last
+        // sample, a send's as reads of its pool, a receive's as writes. One
+        // that started since then moved all of its bytes in this interval.
+        let streams = if self.zfs.is_some() { sys::read_zfs_streams() } else { HashMap::new() };
+        if let Some(dt) = dt {
+            for (pid, cur) in &streams {
+                let before = self.prev_streams.get(pid).map_or(0, |p| p.stream_b);
+                let rate = cur.stream_b.saturating_sub(before) as f64 / dt;
+                let e = logical.entry(cur.pool.clone()).or_default();
+                match cur.dir {
+                    sys::Direction::Send => e.0 += rate,
+                    sys::Direction::Receive => e.1 += rate,
+                }
+            }
+        }
+        self.prev_streams = streams;
         let mut disks = Vec::new();
         let mut old = std::mem::take(&mut self.disks);
         let mut mounts = sys::read_mounts();
@@ -410,15 +433,16 @@ impl App {
             if let (Some(b), Some(dt)) = (busy, dt) {
                 busy_hist.add(b, dt);
             }
-            let lg = (mount.fstype == "zpool").then(|| logical.get(mount.path.as_str()).copied()).flatten();
+            let lg = (mount.fstype == "zpool").then(|| logical.get(&mount.path).copied()).flatten();
+            let (logical_read_bps, logical_write_bps) = (lg.map(|l| l.0), lg.map(|l| l.1));
             disks.push(Disk {
                 mount,
                 busy_hist,
                 read_bps: r,
                 write_bps: w,
                 busy_pct: busy,
-                logical_read_bps: lg.map(|l| l.0),
-                logical_write_bps: lg.map(|l| l.1),
+                logical_read_bps,
+                logical_write_bps,
             });
         }
         self.disks = disks;

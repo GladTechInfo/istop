@@ -991,7 +991,7 @@ fn handle_key(
                 ui.say(
                     match ui.cfg.zfs_io {
                         config::ZfsIo::Disk => "zfs pool r/w: member disks (physical; busy % always is)",
-                        config::ZfsIo::Logical => "zfs pool r/w: logical, through datasets and zvols (ARC hits included)",
+                        config::ZfsIo::Both => "zfs pool r/w: disks, then (violet) through the ARC; zfs receive included",
                     },
                     false,
                 );
