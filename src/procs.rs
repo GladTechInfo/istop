@@ -59,6 +59,10 @@ pub struct Procs {
     /// Each Proxmox guest's name and size, read once while it has processes
     /// running.
     pub guest_info: HashMap<String, GuestInfo>,
+    /// Each Proxmox guest's network traffic, (received, sent) in bytes per
+    /// second as the guest sees it; set by `App` from the host's tap and
+    /// veth interfaces.
+    pub guest_net: HashMap<String, (f64, f64)>,
     passwd_mtime: Option<std::time::SystemTime>,
     last: Option<Instant>,
     pub clk_tck: f64,
@@ -80,6 +84,7 @@ impl Procs {
             users: read_passwd("/etc/passwd"),
             guest_users: HashMap::new(),
             guest_info: HashMap::new(),
+            guest_net: HashMap::new(),
             passwd_mtime: passwd_mtime(),
             last: None,
             clk_tck: if clk_tck > 0 { clk_tck as f64 } else { 100.0 },
@@ -503,6 +508,9 @@ pub struct Row<'a> {
     /// A guest's cores and memory from its config, e.g. ("22 cores", "16.0G");
     /// either may be empty.
     pub alloc: Option<(String, String)>,
+    /// A guest's network traffic, (received, sent) bytes per second; `None`
+    /// for a process, or a guest with no network interface.
+    pub net: Option<(f64, f64)>,
 }
 
 impl<'a> Row<'a> {
@@ -515,6 +523,7 @@ impl<'a> Row<'a> {
             sub: None,
             guest: false,
             alloc: None,
+            net: None,
         }
     }
 }
@@ -652,6 +661,7 @@ pub fn guests<'a>(
     filter: &str,
     order: GuestOrder,
     info: &HashMap<String, GuestInfo>,
+    net: &HashMap<String, (f64, f64)>,
     key: SortKey,
     desc: bool,
     open: &HashSet<i32>,
@@ -709,6 +719,7 @@ pub fn guests<'a>(
             sub: None,
             guest: true,
             alloc: Some(conf.alloc()),
+            net: net.get(label).copied(),
         });
         if expanded {
             let mut shown = if kept.is_empty() { members.clone() } else { kept };
@@ -1043,7 +1054,7 @@ mod tests {
         let names: HashMap<String, GuestInfo> = [("CT 104".to_string(), media)].into();
         let none = HashSet::new();
         let at = |order| -> Vec<String> {
-            guests(&list, |_| true, "", order, &names, SortKey::Cpu, true, &none)
+            guests(&list, |_| true, "", order, &names, &HashMap::new(), SortKey::Cpu, true, &none)
                 .iter()
                 .map(|r| r.p.container.clone().unwrap())
                 .collect()
@@ -1052,7 +1063,7 @@ mod tests {
         assert_eq!(at(GuestOrder::CtFirst), ["CT 104", "CT 200", "VM 103", "VM 205"]);
         assert_eq!(at(GuestOrder::Vmid), ["VM 103", "CT 104", "CT 200", "VM 205"]);
 
-        let rows = guests(&list, |_| true, "", GuestOrder::Vmid, &names, SortKey::Cpu, true, &none);
+        let rows = guests(&list, |_| true, "", GuestOrder::Vmid, &names, &HashMap::new(), SortKey::Cpu, true, &none);
         let ct = rows.iter().find(|r| r.p.container.as_deref() == Some("CT 200")).unwrap();
         assert!(ct.guest && ct.collapsed);
         assert_eq!((ct.p.cpu_pct, ct.p.rss, ct.children), (5.0, 20, 2));
@@ -1064,13 +1075,13 @@ mod tests {
 
         // Opened: the processes beneath it, by the sort key.
         let open: HashSet<i32> = [ct.p.pid].into();
-        let rows = guests(&list, |_| true, "", GuestOrder::Vmid, &names, SortKey::Cpu, true, &open);
+        let rows = guests(&list, |_| true, "", GuestOrder::Vmid, &names, &HashMap::new(), SortKey::Cpu, true, &open);
         let pids: Vec<i32> = rows.iter().map(|r| r.p.pid).collect();
         assert_eq!(pids[2..5], [-200, 11, 10]);
         assert_eq!(rows[4].prefix, "└─");
 
         // Filtered: a guest stays if a process or its name matches.
-        let rows = guests(&list, |q| q.pid == 20, "med", GuestOrder::Vmid, &names, SortKey::Cpu, true, &none);
+        let rows = guests(&list, |q| q.pid == 20, "med", GuestOrder::Vmid, &names, &HashMap::new(), SortKey::Cpu, true, &none);
         let kept: Vec<i32> = rows.iter().map(|r| r.p.pid).collect();
         assert_eq!(kept, [-104, -205]);
     }

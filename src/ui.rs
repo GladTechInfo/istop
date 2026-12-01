@@ -1288,22 +1288,35 @@ fn columns() -> [Col; 10] {
 }
 
 /// The parts of a guest row's PROCESS cell, lined up across all guest rows:
-/// the `+N` marker, the name, the cores and the memory, in cells. A zero
-/// width is a part left out.
+/// the `+N` marker, the name, the cores, the memory and the network rates
+/// (each of the two), in cells. A zero width is a part left out.
 #[derive(Debug, PartialEq)]
 struct GuestCols {
     mark: usize,
     name: usize,
     cores: usize,
     mem: usize,
+    net: usize,
 }
 
-/// The shortest a name is cut to before the cores, then the memory, give way.
+impl GuestCols {
+    /// The cells the cores, memory and network parts take after the name,
+    /// each with its two-cell gap.
+    fn after_name(&self) -> usize {
+        [self.cores, self.mem, self.net, self.net].into_iter().filter(|w| *w > 0).map(|w| w + 2).sum()
+    }
+}
+
+/// The shortest a name is cut to before the cores, then the memory, then the
+/// network rates give way.
 const GUEST_NAME_MIN: usize = 8;
+
+/// Cells for one network rate (`short_bytes` gives at most 5: "1023M").
+const GUEST_NET_W: usize = 5;
 
 /// Fits the guest rows' parts into a PROCESS column `width` cells wide. On a
 /// narrow terminal the name is cut first, down to `GUEST_NAME_MIN`; then the
-/// cores are left out, then the memory.
+/// cores are left out, then the memory, then the network rates.
 fn guest_cols(rows: &[Row], width: usize) -> GuestCols {
     let widest = |f: &dyn Fn(&Row) -> usize| rows.iter().filter(|r| r.guest).map(f).max().unwrap_or(0);
     let mark = widest(&|r| format!("+{} ", r.children).chars().count());
@@ -1313,14 +1326,16 @@ fn guest_cols(rows: &[Row], width: usize) -> GuestCols {
     };
     let cores = widest(&|r| alloc(r, false));
     let mem = widest(&|r| alloc(r, true));
-    let part = |w: usize| if w > 0 { w + 2 } else { 0 };
-    for (c, m) in [(cores, mem), (0, mem)] {
-        let room = width.saturating_sub(mark + part(c) + part(m));
+    // Rates only when some guest has an interface to read them from.
+    let net = if rows.iter().any(|r| r.guest && r.net.is_some()) { GUEST_NET_W } else { 0 };
+    for (cores, mem, net) in [(cores, mem, net), (0, mem, net), (0, 0, net)] {
+        let g = GuestCols { mark, name, cores, mem, net };
+        let room = width.saturating_sub(mark + g.after_name());
         if room >= name.min(GUEST_NAME_MIN) {
-            return GuestCols { mark, name: name.min(room), cores: c, mem: m };
+            return GuestCols { name: name.min(room), ..g };
         }
     }
-    GuestCols { mark, name: name.min(width.saturating_sub(mark)), cores: 0, mem: 0 }
+    GuestCols { mark, name: name.min(width.saturating_sub(mark)), cores: 0, mem: 0, net: 0 }
 }
 
 /// The narrowest the PROCESS column is drawn.
@@ -1408,17 +1423,19 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
 
     let cols = columns();
     let mut gcols = guest_cols(v.rows, flex);
-    let alloc_w = |g: &GuestCols| [g.cores, g.mem].into_iter().filter(|w| *w > 0).map(|w| w + 2).sum::<usize>();
-    // The cores and memory come out of the PROCESS column, which keeps its
-    // minimum for the processes listed under a guest: cores give way first,
-    // then memory, as in `guest_cols`.
-    if flex < alloc_w(&gcols) + PROC_NAME_MIN {
+    // The cores, memory and network rates come out of the PROCESS column,
+    // which keeps its minimum for the processes listed under a guest: cores
+    // give way first, then memory, then the rates, as in `guest_cols`.
+    if flex < gcols.after_name() + PROC_NAME_MIN {
         gcols.cores = 0;
     }
-    if flex < alloc_w(&gcols) + PROC_NAME_MIN {
+    if flex < gcols.after_name() + PROC_NAME_MIN {
         gcols.mem = 0;
     }
-    let allocation_width = alloc_w(&gcols);
+    if flex < gcols.after_name() + PROC_NAME_MIN {
+        gcols.net = 0;
+    }
+    let allocation_width = gcols.after_name();
     // A column left out has no width, so nothing is drawn for it.
     let mut widths: [usize; 10] = std::array::from_fn(|i| match (shown[i], cols[i].width) {
         (false, _) => 0,
@@ -1471,6 +1488,13 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
     if gcols.mem > 0 && v.guests {
         let mem_x = allocation_x + if gcols.cores > 0 { gcols.cores as u16 + 2 } else { 0 };
         put(buf, mem_x, y, gcols.mem, "ALLOC", Style::default().fg(DIM));
+    }
+    // The rates sit after the cores and memory: the guest's own view, what
+    // it received and what it sent, per second.
+    let net_x = allocation_x + [gcols.cores, gcols.mem].into_iter().filter(|w| *w > 0).map(|w| w as u16 + 2).sum::<u16>();
+    if gcols.net > 0 && v.guests {
+        put(buf, net_x, y, gcols.net, &format!("{:>w$}", "RX/s", w = gcols.net), Style::default().fg(DIM));
+        put(buf, net_x + gcols.net as u16 + 2, y, gcols.net, &format!("{:>w$}", "TX/s", w = gcols.net), Style::default().fg(DIM));
     }
     for (row, r) in v.rows.iter().skip(v.offset).take(page).enumerate() {
         let p = &*r.p;
@@ -1545,6 +1569,13 @@ fn draw_procs(f: &mut Frame, area: Rect, v: &View) -> Hit {
                         ax += width as u16 + 2;
                     }
                 }
+            }
+            if let (Some((rx, tx)), true) = (r.net, gcols.net > 0) {
+                let w = gcols.net;
+                // Bright while traffic flows, dim at (near) nothing.
+                let colour = |b: f64| if b >= 1024.0 { TEXT } else { DIM };
+                put(buf, net_x, y, w, &format!("{:>w$}", short_bytes(rx as u64)), Style::default().fg(colour(rx)));
+                put(buf, net_x + w as u16 + 2, y, w, &format!("{:>w$}", short_bytes(tx as u64)), Style::default().fg(colour(tx)));
             }
         } else {
             x = put(buf, x, y, (end.saturating_sub(x)) as usize, &name, bold(Style::default().fg(name_colour)));
@@ -2032,13 +2063,23 @@ mod tests {
             sub: None,
             guest: true,
             alloc: Some((c.into(), m.into())),
+            net: None,
         };
         let rows = vec![row(&a, 12, "22 cores", "16.0G"), row(&b, 1, "4 cores", "512M")];
         // "+12 " 4, name 18, cores 8 + 2, memory 5 + 2: 39 cells in all.
-        assert_eq!(guest_cols(&rows, 60), GuestCols { mark: 4, name: 18, cores: 8, mem: 5 });
-        assert_eq!(guest_cols(&rows, 30), GuestCols { mark: 4, name: 9, cores: 8, mem: 5 });
-        assert_eq!(guest_cols(&rows, 20), GuestCols { mark: 4, name: 9, cores: 0, mem: 5 });
-        assert_eq!(guest_cols(&rows, 10), GuestCols { mark: 4, name: 6, cores: 0, mem: 0 });
+        let g = |name, cores, mem, net| GuestCols { mark: 4, name, cores, mem, net };
+        assert_eq!(guest_cols(&rows, 60), g(18, 8, 5, 0));
+        assert_eq!(guest_cols(&rows, 30), g(9, 8, 5, 0));
+        assert_eq!(guest_cols(&rows, 20), g(9, 0, 5, 0));
+        assert_eq!(guest_cols(&rows, 10), g(6, 0, 0, 0));
+        // With network rates (two of 5 + 2) they give way last: cores, then
+        // memory, then the rates.
+        let mut rows = rows;
+        rows[0].net = Some((1.0, 2.0));
+        assert_eq!(guest_cols(&rows, 60), g(18, 8, 5, 5));
+        assert_eq!(guest_cols(&rows, 34), g(9, 0, 5, 5));
+        assert_eq!(guest_cols(&rows, 26), g(8, 0, 0, 5));
+        assert_eq!(guest_cols(&rows, 12), g(8, 0, 0, 0));
         assert_eq!(cut("a-rather-long-name", 8), "a-rathe…");
         assert_eq!(cut("db", 8), "db");
     }
@@ -2087,6 +2128,7 @@ mod tests {
             sub: None,
             guest,
             alloc: alloc.map(|(c, m)| (c.into(), m.into())),
+            net: None,
         };
         let child = proc_("proxmox-backup", 4242, "CT 1050");
         let rows = if guests {

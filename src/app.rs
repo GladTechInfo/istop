@@ -486,6 +486,19 @@ impl App {
             n.speed_mbit = sys::link_speed(&n.name);
         }
         self.nets.retain(|n| seen.contains(&n.name));
+
+        // Each Proxmox guest's traffic, from its tap or veth interfaces on
+        // the host, turned round to the guest's side: what the host sends
+        // down the interface is what the guest receives.
+        let mut guest_net: HashMap<String, (f64, f64)> = HashMap::new();
+        for n in &self.nets {
+            if let Some(guest) = sys::guest_iface(&n.name) {
+                let e = guest_net.entry(guest).or_default();
+                e.0 += n.tx_bps;
+                e.1 += n.rx_bps;
+            }
+        }
+        self.procs.guest_net = guest_net;
     }
 
     pub fn scan_procs(&mut self) {

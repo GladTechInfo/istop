@@ -858,6 +858,24 @@ pub fn read_netdev() -> Vec<(String, u64, u64)> {
     out
 }
 
+/// The Proxmox guest a host interface belongs to, as the process table labels
+/// guests: a VM's `tap<vmid>i<n>` gives "VM <vmid>", a container's
+/// `veth<vmid>i<n>` "CT <vmid>". Every byte a guest sends or receives passes
+/// through these, firewall or not (the firewall's `fwbr`/`fwpr`/`fwln`
+/// interfaces sit beyond them).
+pub fn guest_iface(iface: &str) -> Option<String> {
+    let (kind, rest) = if let Some(r) = iface.strip_prefix("tap") {
+        ("VM", r)
+    } else if let Some(r) = iface.strip_prefix("veth") {
+        ("CT", r)
+    } else {
+        return None;
+    };
+    let (id, n) = rest.split_once('i')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(id) && digits(n)).then(|| format!("{} {}", kind, id))
+}
+
 /// A physical port: one with a device behind it. Bridges, taps, veths,
 /// bonds and tunnels have none.
 pub fn is_physical(iface: &str) -> bool {
@@ -922,6 +940,17 @@ mod tests {
         assert_eq!(stream_pool(&v("zfs send -nvP fast/x@s")), None);
         assert_eq!(stream_pool(&v("zfs send -t 1-abc-def")), None);
         assert_eq!(stream_pool(&v("zfs list -H")), None);
+    }
+
+    #[test]
+    fn guest_interfaces() {
+        assert_eq!(guest_iface("tap1063i0"), Some("VM 1063".into()));
+        assert_eq!(guest_iface("tap105i1"), Some("VM 105".into()));
+        assert_eq!(guest_iface("veth1019i0"), Some("CT 1019".into()));
+        assert_eq!(guest_iface("fwpr1063p0"), None);
+        assert_eq!(guest_iface("veth3a9f0c1"), None); // Docker's
+        assert_eq!(guest_iface("tap0"), None);
+        assert_eq!(guest_iface("vmbr0"), None);
     }
 
     #[test]

@@ -115,7 +115,7 @@ The animation expands the PBS container, moves its live columns to the right edg
 ![PBS expanded, with live CPU and memory columns switching positions before tree view](docs/images/istop-guests-tree.gif)
 
 **Beside the guest name (default).** CPU%, MEM and MEM% follow the process name. CORES and ALLOC
-show the guest's configured capacity.
+show the guest's configured capacity, and RX/s and TX/s its network traffic.
 
 ![Expanded PBS guest with CPU%, MEM and MEM% beside the process name](docs/images/istop-guests-expanded.png)
 
@@ -682,7 +682,7 @@ speed (bridges, most virtual NICs) are drawn automatically under `link`.
 | **PID** | Process ID. |
 | **WHERE** | `CT n` or `VM n` on Proxmox VE, `docker`, `podman`, or `host`. |
 | **USER** | The owner; inside an unprivileged container, the name from that container's own user list. |
-| **PROCESS** | The program name, followed by its arguments in a dimmer colour. In tree view, branches are drawn with `├─` and `└─`; an unfolded parent is marked `-`, and a folded one `+N` (in amber, with N its number of children) — its row then shows the totals of the whole branch. With guests first (`v`), a guest row shows the guest's name in blue, marked `+N` with N its number of processes, with CPU%, MEM and MEM% beside the name by default. CORES and ALLOC show its configured capacity, for example 22 cores and 16.0G (a VM's vCPUs and memory; a container's core and memory limits, where set). PID, USER and NI are blank, and the figures are the sums of all its processes, whatever the filter. A faint dotted line fills the rest of the column on every row, to lead the eye to the figures. |
+| **PROCESS** | The program name, followed by its arguments in a dimmer colour. In tree view, branches are drawn with `├─` and `└─`; an unfolded parent is marked `-`, and a folded one `+N` (in amber, with N its number of children) — its row then shows the totals of the whole branch. With guests first (`v`), a guest row shows the guest's name in blue, marked `+N` with N its number of processes, with CPU%, MEM and MEM% beside the name by default. CORES and ALLOC show its configured capacity, for example 22 cores and 16.0G (a VM's vCPUs and memory; a container's core and memory limits, where set). RX/s and TX/s show what the guest receives and sends over the network, per second, across all its interfaces. On a narrow terminal CORES gives way first, then ALLOC, then RX/s and TX/s. PID, USER and NI are blank, and the figures are the sums of all its processes, whatever the filter. A faint dotted line fills the rest of the column on every row, to lead the eye to the figures. |
 | **NI** | Nice value: −20 (highest priority) to 19 (lowest). |
 | **THR** | Number of threads. |
 | **TIME** | CPU time used since the process started (minutes:seconds.hundredths). |
@@ -855,7 +855,8 @@ proc pid=3 ppid=1 where=host user=root comm=istop nice=0 threads=1 time_s=0.00 c
   `istop --once -s mem` lists the 25 largest.
 - With `--guests` (or `guests = true`), every Proxmox guest comes first as a `guest` line —
   `where`, `name`, `procs`, `threads`, `time_s`, `cpu`, `rss_b`, `mem`, its processes added
-  together — and the `proc` lines are the host's own processes.
+  together, then `rx_bps` and `tx_bps`, its network traffic (`n/a` for a guest with no network
+  interface) — and the `proc` lines are the host's own processes.
 - `--once` reports every disk, including those hidden in the configuration.
 - A value containing spaces, quotes or control characters is double-quoted with `\\`, `\"` and
   `\xNN` escapes, as in `where="CT 101"`. Process names are set by whatever runs in a container, so
@@ -945,6 +946,13 @@ second at most, whatever the sampling interval.
 container, `qemu.slice/<id>.scope` a Proxmox VM's QEMU process, and `docker`/`libpod` paths Docker
 and Podman. **USER** inside an unprivileged container is resolved by mapping the UID back through the
 process's `uid_map` and looking it up in the container's own `/etc/passwd`.
+
+A guest's network traffic comes from its interfaces on the host, in `/proc/net/dev`: a VM's
+`tap<vmid>i<n>` and a container's `veth<vmid>i<n>`, every byte the guest sends or receives (the
+firewall's `fwbr`/`fwpr`/`fwln` interfaces lie beyond them). The host's receive counter is the
+guest's TX and its transmit counter the guest's RX. Host processes have no such counter, so only
+guest rows show traffic. A network card passed through to a VM (PCI passthrough) bypasses the host,
+so its traffic is not counted.
 
 With guests first, a guest's name, cores and memory come from its configuration in `/etc/pve`
 (`name`, `vcpus` or `cores` × `sockets`, and `memory` for a VM; `hostname`, `cores` and `memory` for a

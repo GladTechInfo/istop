@@ -335,11 +335,13 @@ fn snapshot(app: &mut app::App, cfg: &Config, filter: &str) {
     if cfg.guests {
         let none = HashSet::new();
         let list = &app.procs.list;
-        for r in procs::guests(list, keep, filter, cfg.guest_order, &app.procs.guest_info, cfg.sort, desc, &none) {
+        let ps = &app.procs;
+        for r in procs::guests(list, keep, filter, cfg.guest_order, &ps.guest_info, &ps.guest_net, cfg.sort, desc, &none) {
             let p = &*r.p;
+            let net = |f: fn((f64, f64)) -> f64| na(r.net.map(|n| format!("{:.0}", f(n))));
             let _ = writeln!(
                 o,
-                "guest where={} name={} procs={} threads={} time_s={:.2} cpu={:.1}% rss_b={} mem={:.1}%",
+                "guest where={} name={} procs={} threads={} time_s={:.2} cpu={:.1}% rss_b={} mem={:.1}% rx_bps={} tx_bps={}",
                 quote(p.container.as_deref().unwrap_or("")),
                 quote(&p.comm),
                 r.children,
@@ -347,7 +349,9 @@ fn snapshot(app: &mut app::App, cfg: &Config, filter: &str) {
                 p.cpu_time_s,
                 p.cpu_pct,
                 p.rss,
-                p.mem_pct
+                p.mem_pct,
+                net(|n| n.0),
+                net(|n| n.1)
             );
         }
     }
@@ -436,7 +440,7 @@ fn rows<'a>(ps: &'a procs::Procs, ui: &Ui) -> Vec<Row<'a>> {
     let host = |p: &Proc| !(grouped && procs::in_guest(p)) && keep(p);
     let mut out = if grouped {
         let c = &ui.cfg;
-        procs::guests(list, keep, &ui.filter, c.guest_order, &ps.guest_info, c.sort, ui.desc, &ui.open_guests)
+        procs::guests(list, keep, &ui.filter, c.guest_order, &ps.guest_info, &ps.guest_net, c.sort, ui.desc, &ui.open_guests)
     } else {
         Vec::new()
     };
